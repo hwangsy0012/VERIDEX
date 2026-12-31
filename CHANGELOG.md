@@ -3,6 +3,20 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.1.1] - 2026-12-31
+### 추가
+- **앞·뒷면 양면 원본 명함 이미지 저장 및 병렬 표시**
+  - 단일 등록/편집 모달 및 일괄 등록 검수 화면(`[뒷면 사진 추가...]`)에서 뒷면 이미지 첨부 시 `original_back.png`로 함께 저장
+  - 상세 화면 하단 `저장된 명함 원본 이미지` 및 `[원본 명함 비교]` 헤더에서 앞면·뒷면 원본을 나란히 표시 (클릭 시 확대/회전 뷰어)
+- **뒷면 외국어 신상명세 모델·자동 추출·FTS5 검색 (`ForeignProfile`)**
+  - `veridex-core/src/model.rs`: `ForeignProfile` 구조체 및 기존 `name_sub`/`company_sub` 호환 폴백 추가
+  - `veridex-sync/src/local_db.rs`: 외국어 성명·회사·부서·직책·주소·원본 OCR을 FTS5 인덱스에 포함
+  - `async_bus.rs` / `app.rs`: 뒷면 이미지 불러오기 시 비동기 외국어 OCR 자동 추출(`ExtractBackCard`) 및 폼 모달 2탭(`한국어 신상명세 (앞면)` | `외국어 신상명세 (뒷면)`) 편집기 추가
+- **한국어 기본 표시 + 외국어 신상명세 토글 버튼**
+  - 상세 화면은 항상 한국어 신상명세를 기본으로 표시하며, 외국어 정보가 있는 명함에 **`[외국어 신상명세 보기]`** ↔ **`[외국어 표시 중 (한국어로 전환)]`** 토글 버튼 제공 (명함 이동 시 자동으로 한국어 기본 복귀)
+- 샘플 명함 #1에 영문 `ForeignProfile` 및 뒷면 원본 이미지(`original_back.png`) 기본 포함
+- `releases/v1.1.1/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.1.0] - 2026-12-31
 ### 추가
 - **평판 스캔 1장당 최대 12장 다중 명함 자동 분할 인식** (`veridex-vision/src/sheet.rs`)

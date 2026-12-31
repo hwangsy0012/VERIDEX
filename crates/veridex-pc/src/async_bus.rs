@@ -21,6 +21,11 @@ pub enum BackgroundCommand {
         config: AiProviderConfig,
         api_key: Option<String>,
     },
+    ExtractBackCard {
+        image: Box<DynamicImage>,
+        config: AiProviderConfig,
+        api_key: Option<String>,
+    },
     ExtractBatchItem {
         job_id: u64,
         index: usize,
@@ -44,6 +49,7 @@ pub enum BackgroundCommand {
 pub enum BackgroundEvent {
     Pong,
     ExtractionDone(Box<ExtractionResult>),
+    BackExtractionDone(Box<ExtractionResult>),
     BatchItemDone {
         job_id: u64,
         index: usize,
@@ -98,6 +104,20 @@ impl AsyncBus {
                             let res =
                                 extract_business_card(&image, &config, api_key.as_deref()).await;
                             let _ = tx.send(BackgroundEvent::ExtractionDone(Box::new(res)));
+                            ctx_clone.request_repaint();
+                        });
+                    }
+                    BackgroundCommand::ExtractBackCard {
+                        image,
+                        config,
+                        api_key,
+                    } => {
+                        let tx = event_tx.clone();
+                        let ctx_clone = ctx.clone();
+                        handle.spawn(async move {
+                            let res =
+                                extract_business_card(&image, &config, api_key.as_deref()).await;
+                            let _ = tx.send(BackgroundEvent::BackExtractionDone(Box::new(res)));
                             ctx_clone.request_repaint();
                         });
                     }

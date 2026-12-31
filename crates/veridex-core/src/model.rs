@@ -60,6 +60,89 @@ pub struct ExtraField {
     pub value: String,
 }
 
+/// Structured foreign-language contact profile (typically extracted from the back side of a card).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForeignProfile {
+    pub language_hint: String,
+    pub name: String,
+    pub company: String,
+    pub department: String,
+    pub title: String,
+    pub mobiles: Vec<String>,
+    pub phones: Vec<String>,
+    pub faxes: Vec<String>,
+    pub emails: Vec<String>,
+    pub addresses: Vec<String>,
+    pub websites: Vec<String>,
+    pub raw_ocr_text: String,
+}
+
+impl ForeignProfile {
+    pub fn is_empty(&self) -> bool {
+        self.name.trim().is_empty()
+            && self.company.trim().is_empty()
+            && self.department.trim().is_empty()
+            && self.title.trim().is_empty()
+            && self.mobiles.iter().all(|s| s.trim().is_empty())
+            && self.phones.iter().all(|s| s.trim().is_empty())
+            && self.faxes.iter().all(|s| s.trim().is_empty())
+            && self.emails.iter().all(|s| s.trim().is_empty())
+            && self.addresses.iter().all(|s| s.trim().is_empty())
+            && self.websites.iter().all(|s| s.trim().is_empty())
+    }
+
+    pub fn role_summary(&self) -> String {
+        match (self.department.trim(), self.title.trim()) {
+            ("", "") => String::new(),
+            (d, "") => d.to_string(),
+            ("", t) => t.to_string(),
+            (d, t) => format!("{d} / {t}"),
+        }
+    }
+
+    pub fn display_name<'a>(&'a self, fallback: &'a str) -> &'a str {
+        if !self.name.trim().is_empty() {
+            self.name.trim()
+        } else {
+            fallback
+        }
+    }
+
+    pub fn display_company<'a>(&'a self, fallback: &'a str) -> &'a str {
+        if !self.company.trim().is_empty() {
+            self.company.trim()
+        } else {
+            fallback
+        }
+    }
+
+    pub fn from_contact_profile(p: &ContactProfile) -> Self {
+        Self {
+            language_hint: "EN/Foreign".to_string(),
+            name: if !p.name.trim().is_empty() {
+                p.name.trim().to_string()
+            } else {
+                p.name_sub.trim().to_string()
+            },
+            company: if !p.company.trim().is_empty() {
+                p.company.trim().to_string()
+            } else {
+                p.company_sub.trim().to_string()
+            },
+            department: p.department.trim().to_string(),
+            title: p.title.trim().to_string(),
+            mobiles: p.mobiles.clone(),
+            phones: p.phones.clone(),
+            faxes: p.faxes.clone(),
+            emails: p.emails.clone(),
+            addresses: p.addresses.clone(),
+            websites: p.websites.clone(),
+            raw_ocr_text: p.raw_ocr_text.trim().to_string(),
+        }
+    }
+}
+
 /// Structured personal and corporate contact details extracted from a business card.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -78,9 +161,37 @@ pub struct ContactProfile {
     pub websites: Vec<String>,
     pub extra_fields: Vec<ExtraField>,
     pub raw_ocr_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign_profile: Option<ForeignProfile>,
 }
 
 impl ContactProfile {
+    /// Returns `true` when this card has a dedicated back-side foreign profile or sub-names.
+    pub fn has_foreign_profile(&self) -> bool {
+        self.foreign_profile
+            .as_ref()
+            .is_some_and(|fp| !fp.is_empty())
+            || !self.name_sub.trim().is_empty()
+            || !self.company_sub.trim().is_empty()
+    }
+
+    /// Returns the explicit `foreign_profile` if non-empty, otherwise synthesizes one from `name_sub`/`company_sub`.
+    pub fn effective_foreign_profile(&self) -> Option<ForeignProfile> {
+        if let Some(ref fp) = self.foreign_profile {
+            if !fp.is_empty() {
+                return Some(fp.clone());
+            }
+        }
+        if !self.name_sub.trim().is_empty() || !self.company_sub.trim().is_empty() {
+            return Some(ForeignProfile {
+                language_hint: "EN/Foreign".to_string(),
+                name: self.name_sub.trim().to_string(),
+                company: self.company_sub.trim().to_string(),
+                ..Default::default()
+            });
+        }
+        None
+    }
     /// Returns the primary phone number to display in compact card rows.
     pub fn primary_phone(&self) -> Option<&str> {
         self.mobiles
@@ -560,6 +671,52 @@ mod tests {
         let forward_parsed: BusinessCard = serde_json::from_value(val).unwrap();
         assert_eq!(forward_parsed.profile.name, "홍길동");
         assert_eq!(forward_parsed.profile.company_initials(), "테크");
+    }
+
+    #[test]
+    fn foreign_profile_roundtrip_and_legacy_fallback() {
+        // Legacy card with only name_sub/company_sub still exposes effective_foreign_profile
+        let legacy = ContactProfile {
+            name: "김철수".into(),
+            name_sub: "Chulsoo Kim".into(),
+            company: "한빛".into(),
+            company_sub: "HANBIT Corp.".into(),
+            ..Default::default()
+        };
+        assert!(legacy.has_foreign_profile());
+        let synth = legacy.effective_foreign_profile().unwrap();
+        assert_eq!(synth.name, "Chulsoo Kim");
+        assert_eq!(synth.company, "HANBIT Corp.");
+
+        // Card without any foreign details returns false/None
+        let ko_only = ContactProfile {
+            name: "박영희".into(),
+            company: "한국".into(),
+            ..Default::default()
+        };
+        assert!(!ko_only.has_foreign_profile());
+        assert!(ko_only.effective_foreign_profile().is_none());
+
+        // Full back-side foreign profile roundtrips cleanly in JSON
+        let card = BusinessCard::new(ContactProfile {
+            name: "홍길동".into(),
+            company: "(주)테크".into(),
+            foreign_profile: Some(ForeignProfile {
+                language_hint: "EN".into(),
+                name: "Gil-dong Hong".into(),
+                company: "TECH Inc.".into(),
+                department: "AI Division".into(),
+                title: "VP of Engineering".into(),
+                addresses: vec!["123 Teheran-ro, Gangnam-gu, Seoul".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let json = serde_json::to_string_pretty(&card).unwrap();
+        let parsed: BusinessCard = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.profile.foreign_profile, card.profile.foreign_profile);
+        let eff = parsed.profile.effective_foreign_profile().unwrap();
+        assert_eq!(eff.role_summary(), "AI Division / VP of Engineering");
     }
 
     #[test]

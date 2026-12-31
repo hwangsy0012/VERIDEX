@@ -614,6 +614,24 @@ impl BatchModalState {
                                             .corner_radius(CornerRadius::same(6)),
                                     );
                                 }
+                                if let Some(ref back) = draft.back_image {
+                                    let bkey = format!("batch::{job_id}::{idx}::back");
+                                    let btex = textures
+                                        .get(&bkey)
+                                        .unwrap_or_else(|| textures.put_image(ctx, &bkey, back));
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new("뒷면 첨부됨")
+                                                .size(10.5)
+                                                .color(p.success),
+                                        );
+                                        ui.add(
+                                            egui::Image::new(&btex)
+                                                .max_size(egui::vec2(130.0, 78.0))
+                                                .corner_radius(CornerRadius::same(4)),
+                                        );
+                                    });
+                                }
                                 if let Some(ref logo) = draft.extracted_logo {
                                     let key = format!("batch::{job_id}::{idx}::logo");
                                     let tex = textures
@@ -696,6 +714,20 @@ impl BatchModalState {
                             }
                         }
                         let can_skip = self.items[idx].status == BatchItemStatus::Ready;
+                        if ui
+                            .add_enabled(can_skip, egui::Button::new("뒷면 사진 추가..."))
+                            .on_hover_text("이 명함의 뒷면 원본 이미지를 함께 저장합니다")
+                            .clicked()
+                        {
+                            if let Some(back_img) =
+                                crate::form_modal::pick_image_file("명함 뒷면 이미지 선택")
+                            {
+                                if let Some(ref mut d) = self.items[idx].draft {
+                                    d.back_image = Some(back_img);
+                                    textures.remove(&format!("batch::{job_id}::{idx}::back"));
+                                }
+                            }
+                        }
                         if ui
                             .add_enabled(can_skip, egui::Button::new("건너뛰기"))
                             .clicked()

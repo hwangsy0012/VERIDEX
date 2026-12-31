@@ -122,6 +122,13 @@ pub fn merge_duplicate_into(
     if ep.raw_ocr_text.trim().is_empty() && !ip.raw_ocr_text.trim().is_empty() {
         ep.raw_ocr_text = ip.raw_ocr_text.clone();
     }
+    if ep.foreign_profile.as_ref().is_none_or(|f| f.is_empty()) {
+        if let Some(ref incoming_fp) = ip.foreign_profile {
+            if !incoming_fp.is_empty() {
+                ep.foreign_profile = Some(incoming_fp.clone());
+            }
+        }
+    }
 
     append_unique_strings(&mut ep.mobiles, &ip.mobiles, true);
     append_unique_strings(&mut ep.phones, &ip.phones, true);

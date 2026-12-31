@@ -231,6 +231,23 @@ impl LocalRepository {
             .map(|m| format!("{} {}", m.field_tag.label_ko(), m.content))
             .collect::<Vec<_>>()
             .join(" ");
+        let fp = p.foreign_profile.as_ref();
+        let fp_name = fp.map(|f| f.name.as_str()).unwrap_or("");
+        let fp_company = fp.map(|f| f.company.as_str()).unwrap_or("");
+        let fp_dept = fp.map(|f| f.department.as_str()).unwrap_or("");
+        let fp_title = fp.map(|f| f.title.as_str()).unwrap_or("");
+        let fp_addr = fp.map(|f| f.addresses.join(" ")).unwrap_or_default();
+        let fp_raw = fp.map(|f| f.raw_ocr_text.as_str()).unwrap_or("");
+        let all_addr = if fp_addr.is_empty() {
+            p.addresses.join(" ")
+        } else {
+            format!("{} {fp_addr}", p.addresses.join(" "))
+        };
+        let all_raw = if fp_raw.is_empty() {
+            p.raw_ocr_text.clone()
+        } else {
+            format!("{} {fp_raw}", p.raw_ocr_text)
+        };
         conn.execute(
             r#"
             INSERT INTO cards_fts (
@@ -240,17 +257,17 @@ impl LocalRepository {
             "#,
             params![
                 card.id,
-                format!("{} {}", p.name, p.name_sub),
-                format!("{} {}", p.company, p.company_sub),
-                p.department,
-                p.title,
+                format!("{} {} {fp_name}", p.name, p.name_sub),
+                format!("{} {} {fp_company}", p.company, p.company_sub),
+                format!("{} {fp_dept}", p.department),
+                format!("{} {fp_title}", p.title),
                 phones_joined,
                 phones_digits,
                 p.emails.join(" "),
-                p.addresses.join(" "),
+                all_addr,
                 p.websites.join(" "),
                 memos_text,
-                p.raw_ocr_text,
+                all_raw,
             ],
         )?;
         Ok(())
@@ -1109,5 +1126,62 @@ mod tests {
             filter_ms < 250.0,
             "Filter search too slow: {filter_ms:.2}ms"
         );
+    }
+
+    #[test]
+    fn stores_both_original_sides_and_indexes_foreign_profile_in_fts5() {
+        use veridex_core::ForeignProfile;
+        let tmp = TempDir::new().unwrap();
+        let mut repo = LocalRepository::open(tmp.path()).unwrap();
+
+        let mut card = BusinessCard::new(ContactProfile {
+            name: "이민수".into(),
+            company: "글로벌컨설팅".into(),
+            title: "상무".into(),
+            foreign_profile: Some(ForeignProfile {
+                language_hint: "EN".into(),
+                name: "Minsu Lee".into(),
+                company: "Global Consulting Group".into(),
+                department: "Strategy Practice".into(),
+                title: "Managing Director".into(),
+                addresses: vec!["500 Fifth Avenue, New York".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        card.assets.original_front = Some("original.png".into());
+        card.assets.original_back = Some("original_back.png".into());
+        let id = card.id.clone();
+
+        repo.save_asset(&id, "original.png", b"FRONT-PNG").unwrap();
+        repo.save_asset(&id, "original_back.png", b"BACK-PNG")
+            .unwrap();
+        repo.upsert_card(&card, true).unwrap();
+
+        assert!(repo.asset_path(&id, "original.png").is_some());
+        assert!(repo.asset_path(&id, "original_back.png").is_some());
+
+        let hits = repo
+            .search_cards(
+                &SearchFilter {
+                    query: "Managing Director".into(),
+                    ..Default::default()
+                },
+                SortOrder::UpdatedDesc,
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].card.id, id);
+
+        let addr_hits = repo
+            .search_cards(
+                &SearchFilter {
+                    query: "Fifth Avenue".into(),
+                    ..Default::default()
+                },
+                SortOrder::UpdatedDesc,
+            )
+            .unwrap();
+        assert_eq!(addr_hits.len(), 1);
     }
 }

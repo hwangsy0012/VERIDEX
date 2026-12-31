@@ -2,7 +2,7 @@
 
 use egui::{Color32, RichText};
 use image::DynamicImage;
-use veridex_core::{BusinessCard, ContactProfile, ExtraField, VisualTheme};
+use veridex_core::{BusinessCard, ContactProfile, ExtraField, ForeignProfile, VisualTheme};
 
 use crate::fonts::bold_family;
 use crate::theme::Palette;
@@ -26,6 +26,8 @@ pub struct CardFormDraft {
     pub websites: Vec<String>,
     pub extra_fields: Vec<ExtraField>,
     pub raw_ocr_text: String,
+    pub foreign: ForeignProfile,
+    pub editing_foreign_tab: bool,
     pub front_image: Option<DynamicImage>,
     pub back_image: Option<DynamicImage>,
     pub extracted_logo: Option<DynamicImage>,
@@ -41,11 +43,29 @@ impl CardFormDraft {
         Self {
             mobiles: vec![String::new()],
             emails: vec![String::new()],
+            foreign: ForeignProfile {
+                language_hint: "EN/Foreign".to_string(),
+                mobiles: vec![String::new()],
+                emails: vec![String::new()],
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
 
     pub fn from_card(card: &BusinessCard) -> Self {
+        let mut foreign = card
+            .profile
+            .foreign_profile
+            .clone()
+            .unwrap_or_else(|| ForeignProfile {
+                language_hint: "EN/Foreign".to_string(),
+                name: card.profile.name_sub.clone(),
+                company: card.profile.company_sub.clone(),
+                ..Default::default()
+            });
+        foreign.mobiles = ensure_nonempty(foreign.mobiles);
+        foreign.emails = ensure_nonempty(foreign.emails);
         Self {
             editing_id: Some(card.id.clone()),
             name: card.profile.name.clone(),
@@ -62,6 +82,8 @@ impl CardFormDraft {
             websites: card.profile.websites.clone(),
             extra_fields: card.profile.extra_fields.clone(),
             raw_ocr_text: card.profile.raw_ocr_text.clone(),
+            foreign,
+            editing_foreign_tab: false,
             front_image: None,
             back_image: None,
             extracted_logo: None,
@@ -97,11 +119,32 @@ impl CardFormDraft {
                 })
                 .collect(),
             raw_ocr_text: self.raw_ocr_text.trim().to_string(),
+            foreign_profile: {
+                let cleaned = ForeignProfile {
+                    language_hint: if self.foreign.language_hint.trim().is_empty() {
+                        "EN/Foreign".to_string()
+                    } else {
+                        self.foreign.language_hint.trim().to_string()
+                    },
+                    name: self.foreign.name.trim().to_string(),
+                    company: self.foreign.company.trim().to_string(),
+                    department: self.foreign.department.trim().to_string(),
+                    title: self.foreign.title.trim().to_string(),
+                    mobiles: clean_list(&self.foreign.mobiles),
+                    phones: clean_list(&self.foreign.phones),
+                    faxes: clean_list(&self.foreign.faxes),
+                    emails: clean_list(&self.foreign.emails),
+                    addresses: clean_list(&self.foreign.addresses),
+                    websites: clean_list(&self.foreign.websites),
+                    raw_ocr_text: self.foreign.raw_ocr_text.trim().to_string(),
+                };
+                (!cleaned.is_empty()).then_some(cleaned)
+            },
         }
     }
 
     pub fn is_valid(&self) -> bool {
-        !self.name.trim().is_empty() || !self.company.trim().is_empty()
+        !self.name.trim().is_empty() || !self.company.trim().is_empty() || !self.foreign.is_empty()
     }
 
     /// Returns human-readable validation hints for malformed email fields.

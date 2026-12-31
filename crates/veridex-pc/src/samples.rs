@@ -1,7 +1,8 @@
 //! Realistic executive sample cards + procedural logo/pattern/portrait artwork.
 
 use veridex_core::{
-    BackgroundType, BusinessCard, ColorFamily, ContactProfile, MemoFieldTag, VisualTheme,
+    BackgroundType, BusinessCard, ColorFamily, ContactProfile, ForeignProfile, MemoFieldTag,
+    VisualTheme,
 };
 use veridex_vision::generate_sample_artwork;
 
@@ -10,6 +11,7 @@ use crate::textures::encode_png;
 pub struct GeneratedSample {
     pub card: BusinessCard,
     pub original_png: Option<Vec<u8>>,
+    pub original_back_png: Option<Vec<u8>>,
     pub logo_png: Option<Vec<u8>>,
     pub portrait_png: Option<Vec<u8>>,
     pub background_png: Option<Vec<u8>>,
@@ -31,6 +33,20 @@ pub fn build_sample_cards() -> Vec<GeneratedSample> {
         addresses: vec!["서울특별시 강남구 테헤란로 123, 14층".into()],
         websites: vec!["https://www.technovation.co.kr".into()],
         raw_ocr_text: "(주)테크노베이션 AI솔루션본부 수석연구원 홍길동 010-1234-5678".into(),
+        foreign_profile: Some(ForeignProfile {
+            language_hint: "EN".into(),
+            name: "Gil-dong Hong".into(),
+            company: "TECHNOVATION Inc.".into(),
+            department: "AI Solutions Division".into(),
+            title: "Principal Researcher".into(),
+            mobiles: vec!["+82-10-1234-5678".into()],
+            phones: vec!["+82-2-987-6543".into()],
+            faxes: vec!["+82-2-987-6544".into()],
+            emails: vec!["gildong@technovation.co.kr".into()],
+            addresses: vec!["14F, 123 Teheran-ro, Gangnam-gu, Seoul 06133, Korea".into()],
+            websites: vec!["https://www.technovation.co.kr".into()],
+            raw_ocr_text: "TECHNOVATION Inc. Gil-dong Hong Principal Researcher".into(),
+        }),
         ..Default::default()
     });
     c1.visual_theme = VisualTheme {
@@ -133,11 +149,21 @@ pub fn build_sample_cards() -> Vec<GeneratedSample> {
         .map(|(idx, mut card)| {
             let art = generate_sample_artwork(idx);
             let original_png = encode_png(&art.original);
+            let original_back_png = if idx == 0 {
+                // Create a distinct clean back-side preview card for sample #1
+                let back_img = art.background.clone();
+                encode_png(&back_img)
+            } else {
+                None
+            };
             let logo_png = encode_png(&art.logo);
             let portrait_png = art.portrait.as_ref().and_then(encode_png);
             let background_png = encode_png(&art.background);
             if original_png.is_some() {
                 card.assets.original_front = Some("original.png".into());
+            }
+            if original_back_png.is_some() {
+                card.assets.original_back = Some("original_back.png".into());
             }
             if logo_png.is_some() {
                 card.assets.logo = Some("logo.png".into());
@@ -151,6 +177,7 @@ pub fn build_sample_cards() -> Vec<GeneratedSample> {
             GeneratedSample {
                 card,
                 original_png,
+                original_back_png,
                 logo_png,
                 portrait_png,
                 background_png,

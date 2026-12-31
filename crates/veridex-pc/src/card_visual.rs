@@ -164,11 +164,12 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Renders the compact logo image (or monogram badge) alongside the text company name.
-pub fn render_dual_company_inline(
+/// Renders the compact logo image (or monogram badge) alongside a custom company name text.
+pub fn render_dual_company_inline_text(
     ui: &mut egui::Ui,
     card: &BusinessCard,
     logo_tex: Option<&TextureHandle>,
+    company_text: &str,
     logo_size: f32,
     text_size: f32,
     text_color: Color32,
@@ -212,7 +213,7 @@ pub fn render_dual_company_inline(
                 });
         }
         ui.label(
-            RichText::new(card.profile.display_company())
+            RichText::new(company_text)
                 .family(bold_family())
                 .size(text_size)
                 .color(text_color),
@@ -220,8 +221,30 @@ pub fn render_dual_company_inline(
     });
 }
 
+/// Renders the compact logo image (or monogram badge) alongside the primary text company name.
+pub fn render_dual_company_inline(
+    ui: &mut egui::Ui,
+    card: &BusinessCard,
+    logo_tex: Option<&TextureHandle>,
+    logo_size: f32,
+    text_size: f32,
+    text_color: Color32,
+) {
+    render_dual_company_inline_text(
+        ui,
+        card,
+        logo_tex,
+        card.profile.display_company(),
+        logo_size,
+        text_size,
+        text_color,
+    );
+}
+
 /// Renders the rich executive card visual header with GPU rounded texture/gradient background
-/// and WCAG auto-contrast readability scrim.
+/// and WCAG auto-contrast readability scrim. When `show_foreign` is `true` and the card has
+/// foreign/back-side details, displays the foreign-language header with a subtle badge.
+#[allow(clippy::too_many_arguments)]
 pub fn render_executive_card_header(
     ui: &mut egui::Ui,
     card: &BusinessCard,
@@ -229,8 +252,38 @@ pub fn render_executive_card_header(
     portrait_tex: Option<&TextureHandle>,
     bg_tex: Option<&TextureHandle>,
     emphasize_background: bool,
+    show_foreign: bool,
     p: Palette,
 ) {
+    let foreign_opt = show_foreign
+        .then(|| card.profile.effective_foreign_profile())
+        .flatten();
+    let (header_company, header_company_sub, header_name, header_name_sub, header_role) =
+        if let Some(ref fp) = foreign_opt {
+            (
+                fp.display_company(card.profile.display_company())
+                    .to_string(),
+                card.profile.company.clone(),
+                fp.display_name(card.profile.display_name()).to_string(),
+                card.profile.name.clone(),
+                {
+                    let fr = fp.role_summary();
+                    if fr.is_empty() {
+                        card.profile.role_summary()
+                    } else {
+                        fr
+                    }
+                },
+            )
+        } else {
+            (
+                card.profile.display_company().to_string(),
+                card.profile.company_sub.clone(),
+                card.profile.display_name().to_string(),
+                card.profile.name_sub.clone(),
+                card.profile.role_summary(),
+            )
+        };
     let primary = hex_to_color32(&card.visual_theme.primary_color, p.accent_navy);
     let secondary = hex_to_color32(&card.visual_theme.secondary_color, primary);
     let on_primary = hex_to_color32(&card.visual_theme.recommended_text_color, Color32::WHITE);
@@ -287,15 +340,34 @@ pub fn render_executive_card_header(
 
                         ui.add_space(6.0);
                         ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(card.profile.display_company())
-                                    .family(extrabold_family())
-                                    .size(19.0)
-                                    .color(on_primary),
-                            );
-                            if !card.profile.company_sub.is_empty() {
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(&card.profile.company_sub)
+                                    RichText::new(&header_company)
+                                        .family(extrabold_family())
+                                        .size(19.0)
+                                        .color(on_primary),
+                                );
+                                if foreign_opt.is_some() {
+                                    egui::Frame::new()
+                                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 34))
+                                        .stroke(Stroke::new(1.0_f32, accent))
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("외국어 (뒷면)")
+                                                    .family(bold_family())
+                                                    .size(9.5)
+                                                    .color(on_primary),
+                                            );
+                                        });
+                                }
+                            });
+                            if !header_company_sub.is_empty()
+                                && header_company_sub != header_company
+                            {
+                                ui.label(
+                                    RichText::new(&header_company_sub)
                                         .size(11.5)
                                         .color(on_primary.linear_multiply(0.80)),
                                 );
@@ -306,26 +378,25 @@ pub fn render_executive_card_header(
                     ui.add_space(22.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(card.profile.display_name())
+                            RichText::new(&header_name)
                                 .family(extrabold_family())
                                 .size(28.0)
                                 .color(on_primary),
                         );
-                        if !card.profile.name_sub.is_empty() {
+                        if !header_name_sub.is_empty() && header_name_sub != header_name {
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new(&card.profile.name_sub)
+                                RichText::new(&header_name_sub)
                                     .size(14.5)
                                     .color(on_primary.linear_multiply(0.84)),
                             );
                         }
                     });
 
-                    let role = card.profile.role_summary();
-                    if !role.is_empty() {
+                    if !header_role.is_empty() {
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new(role)
+                            RichText::new(&header_role)
                                 .family(bold_family())
                                 .size(13.5)
                                 .color(accent),

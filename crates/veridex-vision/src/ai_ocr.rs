@@ -205,6 +205,7 @@ pub fn parse_ai_json_into_result(
         websites: payload.websites,
         extra_fields: Vec::new(),
         raw_ocr_text: payload.raw_ocr_text,
+        foreign_profile: None,
     };
 
     let _ = VisualTheme::default();
