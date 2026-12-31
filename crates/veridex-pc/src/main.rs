@@ -2,6 +2,7 @@
 
 mod app;
 mod async_bus;
+mod batch_modal;
 mod card_visual;
 mod crop_editor;
 mod fonts;

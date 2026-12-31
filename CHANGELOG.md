@@ -3,6 +3,14 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.8.0] - 2026-12-31
+### 추가
+- 명함 일괄 등록 및 순차 검수 모달(`veridex-pc/src/batch_modal.rs`) 추가
+  - 다중 이미지 파일 선택 및 폴더 스캔(`.png/.jpg/.jpeg/.webp/.bmp`) 지원
+  - Tokio 백그라운드 순차 추출 큐, 진행률 바, `job_id` 기반 안전한 취소 처리
+  - 좌측 대기열 + 우측 원본·로고 썸네일 미리보기 및 인적사항 즉시 편집
+  - `[◀ 이전]`, `[건너뛰기]`, `[저장 후 다음 ▶]`, `[미저장 항목 모두 일괄 저장]` 지원
+
 ## [0.7.3] - 2026-12-31
 ### 추가
 - 실시간 비동기 클라우드 동기화 상태 UI 및 오프라인 큐 연동 (`state.rs`, `async_bus.rs`, `app.rs`)

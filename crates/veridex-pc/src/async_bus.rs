@@ -21,6 +21,13 @@ pub enum BackgroundCommand {
         config: AiProviderConfig,
         api_key: Option<String>,
     },
+    ExtractBatchItem {
+        job_id: u64,
+        index: usize,
+        image: Box<DynamicImage>,
+        config: AiProviderConfig,
+        api_key: Option<String>,
+    },
     SyncNow {
         data_dir: PathBuf,
         sync_settings: SyncSettings,
@@ -37,6 +44,11 @@ pub enum BackgroundCommand {
 pub enum BackgroundEvent {
     Pong,
     ExtractionDone(Box<ExtractionResult>),
+    BatchItemDone {
+        job_id: u64,
+        index: usize,
+        result: Box<ExtractionResult>,
+    },
     SyncFinished(Result<(SyncReport, Option<String>), String>),
     GoogleDriveConnected {
         folder_id: String,
@@ -86,6 +98,26 @@ impl AsyncBus {
                             let res =
                                 extract_business_card(&image, &config, api_key.as_deref()).await;
                             let _ = tx.send(BackgroundEvent::ExtractionDone(Box::new(res)));
+                            ctx_clone.request_repaint();
+                        });
+                    }
+                    BackgroundCommand::ExtractBatchItem {
+                        job_id,
+                        index,
+                        image,
+                        config,
+                        api_key,
+                    } => {
+                        let tx = event_tx.clone();
+                        let ctx_clone = ctx.clone();
+                        handle.spawn(async move {
+                            let res =
+                                extract_business_card(&image, &config, api_key.as_deref()).await;
+                            let _ = tx.send(BackgroundEvent::BatchItemDone {
+                                job_id,
+                                index,
+                                result: Box::new(res),
+                            });
                             ctx_clone.request_repaint();
                         });
                     }

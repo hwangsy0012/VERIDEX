@@ -15,6 +15,7 @@ use veridex_sync::{
 use veridex_vision::AiProviderConfig;
 
 use crate::async_bus::{AsyncBus, BackgroundCommand, BackgroundEvent};
+use crate::batch_modal::{BatchAction, BatchModalState};
 use crate::card_visual::{
     hex_to_color32, render_dual_company_inline, render_executive_card_header,
 };
@@ -61,6 +62,8 @@ pub struct VeridexApp {
     delete_confirm_id: Option<String>,
     viewer: Option<OriginalViewerState>,
     crop_inspector: Option<CropInspectorState>,
+    batch_modal: Option<BatchModalState>,
+    next_batch_job_id: u64,
     settings_modal: Option<SettingsModalState>,
     memo_panel: MemoPanelState,
     ai_config: AiProviderConfig,
@@ -155,6 +158,8 @@ impl VeridexApp {
             delete_confirm_id: None,
             viewer: None,
             crop_inspector: None,
+            batch_modal: None,
+            next_batch_job_id: 1,
             settings_modal: None,
             memo_panel: MemoPanelState::default(),
             ai_config,
@@ -578,6 +583,27 @@ impl VeridexApp {
                             .push(ToastKind::Success, "로컬 OCR 및 로고·배경 추출 완료!");
                     }
                 }
+                BackgroundEvent::BatchItemDone {
+                    job_id,
+                    index,
+                    result,
+                } => {
+                    let next_dispatch = if let Some(modal) = self.batch_modal.as_mut() {
+                        if modal.job_id == job_id {
+                            modal.apply_extraction_result(index, *result);
+                            modal
+                                .next_pending_dispatch()
+                                .map(|(ni, img)| (job_id, ni, img))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((jid, ni, img)) = next_dispatch {
+                        self.dispatch_batch_item(jid, ni, img);
+                    }
+                }
                 BackgroundEvent::SyncFinished(res) => {
                     self.syncing = false;
                     match res {
@@ -766,6 +792,60 @@ impl VeridexApp {
         ));
     }
 
+    fn dispatch_batch_item(&self, job_id: u64, index: usize, image: image::DynamicImage) {
+        let api_key = load_secret(KEY_AI_API);
+        self.async_bus.send(BackgroundCommand::ExtractBatchItem {
+            job_id,
+            index,
+            image: Box::new(image),
+            config: self.ai_config.clone(),
+            api_key,
+        });
+    }
+
+    fn render_batch_modal(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(mut modal) = self.batch_modal.take() else {
+            return;
+        };
+        match modal.render(ctx, &mut self.textures, p) {
+            BatchAction::None => {
+                self.batch_modal = Some(modal);
+            }
+            BatchAction::Close => {}
+            BatchAction::CancelExtraction => {
+                self.toasts
+                    .push(ToastKind::Info, "일괄 추출을 취소했습니다.");
+                self.batch_modal = Some(modal);
+            }
+            BatchAction::StartExtraction {
+                job_id,
+                index,
+                image,
+            } => {
+                self.dispatch_batch_item(job_id, index, *image);
+                self.batch_modal = Some(modal);
+            }
+            BatchAction::SaveSingle { index, draft } => {
+                self.save_form_draft(*draft);
+                modal.mark_saved(index, true);
+                self.batch_modal = Some(modal);
+            }
+            BatchAction::SaveAllReady(list) => {
+                let mut count = 0usize;
+                for (index, draft) in list {
+                    self.save_form_draft(draft);
+                    modal.mark_saved(index, false);
+                    count += 1;
+                }
+                self.toasts.push(
+                    ToastKind::Success,
+                    format!("검토 완료 명함 {count}건을 일괄 저장했습니다."),
+                );
+                self.batch_modal = Some(modal);
+            }
+        }
+    }
+
     fn render_viewer_modal(&mut self, ctx: &egui::Context, p: Palette) {
         let Some(mut viewer) = self.viewer.take() else {
             return;
@@ -843,6 +923,18 @@ impl VeridexApp {
                         .clicked()
                     {
                         self.form_draft = Some(CardFormDraft::blank());
+                    }
+
+                    if ui
+                        .button("일괄 등록")
+                        .on_hover_text(
+                            "여러 장의 명함 이미지 또는 폴더를 한 번에 불러와 추출·검수합니다",
+                        )
+                        .clicked()
+                    {
+                        let jid = self.next_batch_job_id;
+                        self.next_batch_job_id += 1;
+                        self.batch_modal = Some(BatchModalState::new(jid));
                     }
 
                     ui.label(RichText::new(APP_SUBTITLE).size(11.5).color(p.text_muted));
@@ -2177,6 +2269,7 @@ impl eframe::App for VeridexApp {
         self.render_left_panel(ctx, p);
         self.render_detail_panel(ctx, p);
         self.render_form_modal(ctx, p);
+        self.render_batch_modal(ctx, p);
         self.render_viewer_modal(ctx, p);
         self.render_crop_inspector(ctx, p);
         self.render_settings_modal(ctx, p);
