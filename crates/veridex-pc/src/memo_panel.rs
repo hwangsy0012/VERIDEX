@@ -1,5 +1,6 @@
 //! Integrated cumulative memo panel rendered directly below the contact profile.
 
+use chrono::Local;
 use egui::{Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use veridex_core::{BusinessCard, MemoFieldTag};
 
@@ -16,6 +17,8 @@ pub struct MemoPanelState {
     pub edit_tag: MemoFieldTag,
     pub edit_content: String,
     pub edit_important: bool,
+    pub only_important: bool,
+    pub filter_tag: Option<MemoFieldTag>,
 }
 
 pub enum MemoAction {
@@ -84,19 +87,43 @@ impl MemoPanelState {
                                 );
                             });
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.toggle_value(&mut self.only_important, "중요 메모만 보기");
+                    });
                 });
-                ui.add_space(8.0);
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .selectable_label(self.filter_tag.is_none(), "전체")
+                        .clicked()
+                    {
+                        self.filter_tag = None;
+                    }
+                    for tag in MemoFieldTag::presets() {
+                        let selected = self.filter_tag.as_ref() == Some(&tag);
+                        if ui.selectable_label(selected, tag.label_ko()).clicked() {
+                            self.filter_tag = if selected { None } else { Some(tag) };
+                        }
+                    }
+                });
+                ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(8.0);
 
-                // Cumulative memo list
-                let active: Vec<_> = card.active_memos().cloned().collect();
+                // Cumulative memo list with active filters
+                let active: Vec<_> = card
+                    .active_memos()
+                    .filter(|m| !self.only_important || m.is_important)
+                    .filter(|m| self.filter_tag.as_ref().is_none_or(|ft| &m.field_tag == ft))
+                    .cloned()
+                    .collect();
                 if active.is_empty() {
-                    ui.label(
-                        RichText::new("작성된 메모가 없습니다. 아래에서 첫 메모를 추가해 보세요.")
-                            .size(12.5)
-                            .color(p.text_muted),
-                    );
+                    let msg = if card.active_memo_count() == 0 {
+                        "작성된 메모가 없습니다. 아래에서 첫 메모를 추가해 보세요."
+                    } else {
+                        "선택한 필터 조건에 해당하는 메모가 없습니다."
+                    };
+                    ui.label(RichText::new(msg).size(12.5).color(p.text_muted));
                     ui.add_space(8.0);
                 }
 
@@ -227,6 +254,21 @@ impl MemoPanelState {
                                                 self.edit_important = memo.is_important;
                                             }
                                         },
+                                    );
+                                });
+                                let ts = memo
+                                    .updated_at
+                                    .with_timezone(&Local)
+                                    .format("%Y-%m-%d %H:%M");
+                                let meta_text = if memo.is_edited() {
+                                    format!("{ts} (수정됨)")
+                                } else {
+                                    ts.to_string()
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.add_space(26.0);
+                                    ui.label(
+                                        RichText::new(meta_text).size(10.5).color(p.text_muted),
                                     );
                                 });
                             }

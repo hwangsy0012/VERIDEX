@@ -3,6 +3,11 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.5.2] - 2026-12-31
+### Added
+- `[중요 메모만 보기]` filter toggle and per-field tag filter pills in the cumulative memo header.
+- Local-timezone timestamps (`YYYY-MM-DD HH:MM`) with `(수정됨)` indicator on edited memos.
+
 ## [0.5.1] - 2026-12-31
 ### Added
 - Warm executive amber left accent bar along checked important memos (`[✓]`) rendered with genuine Bold Korean TTF glyphs.
