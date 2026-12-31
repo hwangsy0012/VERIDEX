@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use image::DynamicImage;
-use veridex_vision::ExtractionResult;
+use veridex_vision::{
+    detect_sheet_cards, render_sheet_preview, rotate_90, ExtractionResult, MAX_CARDS_PER_SHEET,
+};
 
 use crate::fonts::bold_family;
 use crate::form_modal::CardFormDraft;
@@ -47,7 +49,8 @@ impl BatchItemStatus {
 
 pub struct BatchItem {
     pub file_name: String,
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
+    pub source_image: Option<DynamicImage>,
     pub status: BatchItemStatus,
     pub draft: Option<CardFormDraft>,
 }
@@ -56,6 +59,11 @@ pub enum BatchAction {
     None,
     Close,
     StartExtraction {
+        job_id: u64,
+        index: usize,
+        image: Box<DynamicImage>,
+    },
+    RotateAndReextract {
         job_id: u64,
         index: usize,
         image: Box<DynamicImage>,
@@ -74,6 +82,10 @@ pub struct BatchModalState {
     pub selected_index: usize,
     pub extracting_index: Option<usize>,
     pub cancelled: bool,
+    pub auto_split_sheets: bool,
+    pub sheet_preview: Option<DynamicImage>,
+    pub show_sheet_preview: bool,
+    pub last_split_notice: Option<String>,
 }
 
 impl BatchModalState {
@@ -84,28 +96,80 @@ impl BatchModalState {
             selected_index: 0,
             extracting_index: None,
             cancelled: false,
+            auto_split_sheets: true,
+            sheet_preview: None,
+            show_sheet_preview: false,
+            last_split_notice: None,
         }
     }
 
-    pub fn add_paths(&mut self, paths: Vec<PathBuf>) {
+    /// Loads image paths into the batch queue. When `auto_split_sheets` is enabled,
+    /// multi-card flatbed scans (up to `MAX_CARDS_PER_SHEET` = 12 per image) are auto-split.
+    pub fn add_paths(&mut self, paths: Vec<PathBuf>, force_split: bool) -> usize {
+        let mut added = 0usize;
         for path in paths {
             if !is_supported_image(&path) {
-                continue;
-            }
-            if self.items.iter().any(|i| i.path == path) {
                 continue;
             }
             let file_name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
+
+            if self.auto_split_sheets || force_split {
+                if let Ok(img) = image::open(&path) {
+                    let count = self.add_sheet_image(&file_name, img);
+                    added += count;
+                    continue;
+                }
+            }
+
+            if self.items.iter().any(|i| i.path.as_ref() == Some(&path)) {
+                continue;
+            }
             self.items.push(BatchItem {
                 file_name,
-                path,
+                path: Some(path),
+                source_image: None,
                 status: BatchItemStatus::Pending,
                 draft: None,
             });
+            added += 1;
         }
+        added
+    }
+
+    /// Detects up to 12 business cards in a single scan image and enqueues each rectified card.
+    pub fn add_sheet_image(&mut self, label: &str, image: DynamicImage) -> usize {
+        let res = detect_sheet_cards(&image, MAX_CARDS_PER_SHEET);
+        if res.cards.len() >= 2 {
+            let count = res.cards.len();
+            self.sheet_preview = Some(render_sheet_preview(&image, &res.cards));
+            self.show_sheet_preview = false;
+            self.last_split_notice = Some(format!(
+                "'{label}'에서 명함 {count}장을 자동 분리했습니다 (최대 {MAX_CARDS_PER_SHEET}장)."
+            ));
+            for card in res.cards {
+                self.items.push(BatchItem {
+                    file_name: format!("{label} #{:02}", card.index),
+                    path: None,
+                    source_image: Some(card.image),
+                    status: BatchItemStatus::Pending,
+                    draft: None,
+                });
+            }
+            return count;
+        }
+
+        // Single card image — enqueue directly without false splitting
+        self.items.push(BatchItem {
+            file_name: label.to_string(),
+            path: None,
+            source_image: Some(image),
+            status: BatchItemStatus::Pending,
+            draft: None,
+        });
+        1
     }
 
     pub fn next_pending_dispatch(&mut self) -> Option<(usize, DynamicImage)> {
@@ -117,16 +181,25 @@ impl BatchModalState {
             .iter()
             .position(|i| i.status == BatchItemStatus::Pending)
         {
-            match image::open(&self.items[idx].path) {
-                Ok(img) => {
-                    self.items[idx].status = BatchItemStatus::Extracting;
-                    self.extracting_index = Some(idx);
-                    return Some((idx, img));
+            if let Some(in_mem) = self.items[idx].source_image.clone() {
+                self.items[idx].status = BatchItemStatus::Extracting;
+                self.extracting_index = Some(idx);
+                return Some((idx, in_mem));
+            }
+            if let Some(ref path) = self.items[idx].path {
+                match image::open(path) {
+                    Ok(img) => {
+                        self.items[idx].status = BatchItemStatus::Extracting;
+                        self.extracting_index = Some(idx);
+                        return Some((idx, img));
+                    }
+                    Err(err) => {
+                        self.items[idx].status =
+                            BatchItemStatus::Failed(format!("이미지 열기 실패: {err}"));
+                    }
                 }
-                Err(err) => {
-                    self.items[idx].status =
-                        BatchItemStatus::Failed(format!("이미지 열기 실패: {err}"));
-                }
+            } else {
+                self.items[idx].status = BatchItemStatus::Failed("이미지 데이터 없음".into());
             }
         }
         None
@@ -232,7 +305,36 @@ impl BatchModalState {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut keep_open)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let sheet_btn = egui::Button::new(
+                        RichText::new("스캔 시트 분할 (최대 12장)...")
+                            .family(bold_family())
+                            .color(Color32::WHITE),
+                    )
+                    .fill(p.accent_navy);
+                    if ui
+                        .add(sheet_btn)
+                        .on_hover_text(
+                            "평판 스캐너로 여러 장(최대 12장)을 한 장에 스캔한 이미지를 자동 분할해 추출합니다",
+                        )
+                        .clicked()
+                    {
+                        if let Some(files) = rfd::FileDialog::new()
+                            .set_title("다중 명함 스캔 시트 이미지 선택 (최대 12장 자동 분할)")
+                            .add_filter("이미지", &["png", "jpg", "jpeg", "webp", "bmp"])
+                            .pick_files()
+                        {
+                            self.cancelled = false;
+                            self.add_paths(files, true);
+                            if let Some((idx, img)) = self.next_pending_dispatch() {
+                                action = BatchAction::StartExtraction {
+                                    job_id: self.job_id,
+                                    index: idx,
+                                    image: Box::new(img),
+                                };
+                            }
+                        }
+                    }
                     if ui.button("이미지 여러 장 선택...").clicked() {
                         if let Some(files) = rfd::FileDialog::new()
                             .set_title("일괄 등록할 명함 이미지 선택")
@@ -240,7 +342,7 @@ impl BatchModalState {
                             .pick_files()
                         {
                             self.cancelled = false;
-                            self.add_paths(files);
+                            self.add_paths(files, false);
                             if let Some((idx, img)) = self.next_pending_dispatch() {
                                 action = BatchAction::StartExtraction {
                                     job_id: self.job_id,
@@ -257,7 +359,7 @@ impl BatchModalState {
                         {
                             let files = collect_images_in_folder(&dir);
                             self.cancelled = false;
-                            self.add_paths(files);
+                            self.add_paths(files, false);
                             if let Some((idx, img)) = self.next_pending_dispatch() {
                                 action = BatchAction::StartExtraction {
                                     job_id: self.job_id,
@@ -266,6 +368,10 @@ impl BatchModalState {
                                 };
                             }
                         }
+                    }
+
+                    if self.sheet_preview.is_some() {
+                        ui.toggle_value(&mut self.show_sheet_preview, "시트 분할 영역 보기");
                     }
 
                     if self.extracting_index.is_some()
@@ -307,6 +413,44 @@ impl BatchModalState {
                         }
                     });
                 });
+
+                ui.horizontal(|ui| {
+                    ui.checkbox(
+                        &mut self.auto_split_sheets,
+                        "다중 명함 시트 자동 분할 (1장당 최대 12장)",
+                    );
+                    if let Some(ref notice) = self.last_split_notice {
+                        ui.label(
+                            RichText::new(format!("  • {notice}"))
+                                .size(11.5)
+                                .color(p.success),
+                        );
+                    }
+                });
+
+                if self.show_sheet_preview {
+                    if let Some(ref prev) = self.sheet_preview {
+                        let pkey = format!("batch::{}::sheet_preview", self.job_id);
+                        let tex = textures
+                            .get(&pkey)
+                            .unwrap_or_else(|| textures.put_image(ctx, &pkey, prev));
+                        egui::Frame::new()
+                            .fill(p.surface_elevated)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.vertical_centered(|ui| {
+                                    ui.add(
+                                        egui::Image::new(&tex)
+                                            .max_size(egui::vec2(680.0, 260.0))
+                                            .corner_radius(CornerRadius::same(4)),
+                                    );
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                }
 
                 ui.add_space(6.0);
                 let total = self.items.len();
@@ -523,6 +667,33 @@ impl BatchModalState {
                             .clicked()
                         {
                             self.selected_index = idx.saturating_sub(1);
+                        }
+                        let can_rotate = self.extracting_index.is_none()
+                            && self.items[idx]
+                                .draft
+                                .as_ref()
+                                .and_then(|d| d.front_image.as_ref())
+                                .is_some();
+                        if ui
+                            .add_enabled(can_rotate, egui::Button::new("↻ 90° 회전 후 재추출"))
+                            .on_hover_text("방향이 돌아간 명함을 90° 시계방향 회전하고 다시 OCR 추출합니다")
+                            .clicked()
+                        {
+                            if let Some(front) = self.items[idx]
+                                .draft
+                                .as_ref()
+                                .and_then(|d| d.front_image.clone())
+                            {
+                                let rotated = rotate_90(&front, 1);
+                                self.items[idx].source_image = Some(rotated.clone());
+                                self.items[idx].status = BatchItemStatus::Extracting;
+                                self.extracting_index = Some(idx);
+                                action = BatchAction::RotateAndReextract {
+                                    job_id: self.job_id,
+                                    index: idx,
+                                    image: Box::new(rotated),
+                                };
+                            }
                         }
                         let can_skip = self.items[idx].status == BatchItemStatus::Ready;
                         if ui

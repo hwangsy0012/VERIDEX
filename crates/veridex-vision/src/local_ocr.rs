@@ -175,14 +175,56 @@ pub fn run_local_ocr(_image: &DynamicImage) -> Result<Vec<OcrLine>> {
     ))
 }
 
+/// Scores horizontal OCR readability so sideways-scanned cards can be auto-rotated upright.
+fn horizontal_ocr_score(lines: &[OcrLine]) -> f32 {
+    lines
+        .iter()
+        .map(|l| {
+            let char_count = l.text.chars().count() as f32;
+            let orient_bonus = if l.rect.w > l.rect.h * 1.15 {
+                1.35
+            } else {
+                0.75
+            };
+            char_count * orient_bonus
+        })
+        .sum()
+}
+
 /// Runs the complete offline local extraction pipeline:
-/// rectification → WinRT OCR → visual theme analysis → logo/portrait/background extraction.
+/// rectification → upright auto-orientation (for sideways portrait scans) →
+/// WinRT OCR → visual theme analysis → logo/portrait/background extraction.
 pub fn extract_local(raw_image: &DynamicImage) -> ExtractionResult {
-    let (rectified, _) = auto_rectify(raw_image);
-    let (ocr_lines, fallback_notice) = match run_local_ocr(&rectified) {
+    let (mut rectified, _) = auto_rectify(raw_image);
+    let (mut ocr_lines, fallback_notice) = match run_local_ocr(&rectified) {
         Ok(lines) => (lines, None),
         Err(err) => (Vec::new(), Some(format!("로컬 OCR 오류: {err}"))),
     };
+
+    // Sideways-scanned cards (e.g., 4x3 cards packed on A4) often come out portrait;
+    // try 90° CW/CCW only if a rotated orientation yields clearly stronger horizontal text.
+    if rectified.height() as f32 > rectified.width() as f32 * 1.2 {
+        let base_score = horizontal_ocr_score(&ocr_lines);
+        let mut best_score = base_score;
+        let mut best_img: Option<DynamicImage> = None;
+        let mut best_lines: Option<Vec<OcrLine>> = None;
+
+        for turns in [1, 3] {
+            let rotated = crate::preprocess::rotate_90(&rectified, turns);
+            if let Ok(lines) = run_local_ocr(&rotated) {
+                let s = horizontal_ocr_score(&lines);
+                if s > base_score * 1.25 + 4.0 && s > best_score {
+                    best_score = s;
+                    best_img = Some(rotated);
+                    best_lines = Some(lines);
+                }
+            }
+        }
+        if let (Some(img), Some(lines)) = (best_img, best_lines) {
+            rectified = img;
+            ocr_lines = lines;
+        }
+    }
 
     let text_rects: Vec<NormRect> = ocr_lines
         .iter()

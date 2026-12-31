@@ -3,6 +3,19 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.1.0] - 2026-12-31
+### 추가
+- **평판 스캔 1장당 최대 12장 다중 명함 자동 분할 인식** (`veridex-vision/src/sheet.rs`)
+  - 이중 마스크 세그멘테이션: CIELAB 배경 거리 마스크(컬러/어두운/아이보리 명함) + Canny 엣지·그림자 마스크(흰 바탕 위 흰 명함)
+  - 볼록 껍질(Convex Hull) + 최소 면적 회전 사각형(`min_area_rect`) + 점수 순 NMS 중복 제거 + 노이즈 필터링 + 읽기 순서(좌→우, 위→아래) 정렬 + 개별 원근 보정
+  - `render_sheet_preview`로 번호가 매겨진 분할 영역 미리보기 제공
+  - 최대 12장 캡핑·4×3 세로 A4·3×4 가로·단일 명함 오분할 방지·흰 명함 그림자 단위 테스트 5건 추가
+- **옆으로 누운 명함 자동 정방향 회전** (`veridex-vision/src/local_ocr.rs`): 세로 비율 명함에 대해 0° / 90° / 270° 수평 텍스트 점수를 비교해 자동 보정
+- **UI 통합** (`batch_modal.rs`, `app.rs`):
+  - `[스캔 시트 분할 (최대 12장)...]` 버튼, `다중 명함 시트 자동 분할 (1장당 최대 12장)` 체크박스, `시트 분할 영역 보기` 미리보기, `↻ 90° 회전 후 재추출` 버튼
+  - 다중 파일 드래그 앤 드롭 및 단일 다중 스캔 이미지 드롭/`Ctrl+V` 붙여넣기 시 자동 분할 대기열 진입
+- `releases/v1.1.0/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.0.1] - 2026-12-31
 ### 추가
 - Windows 네이티브 GUI 설치/제거 프로그램(`crates/veridex-setup`) 추가

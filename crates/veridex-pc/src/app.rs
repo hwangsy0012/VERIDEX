@@ -745,7 +745,29 @@ impl VeridexApp {
         }
 
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if let Some(file) = dropped.into_iter().next() {
+        if dropped.len() >= 2 {
+            let paths: Vec<PathBuf> = dropped.into_iter().filter_map(|f| f.path).collect();
+            if !paths.is_empty() {
+                let jid = self.next_batch_job_id;
+                self.next_batch_job_id += 1;
+                let mut modal = BatchModalState::new(jid);
+                let added = modal.add_paths(paths, false);
+                if let Some((idx, img)) = modal.next_pending_dispatch() {
+                    self.dispatch_batch_item(jid, idx, img);
+                }
+                self.batch_modal = Some(modal);
+                self.toasts.push(
+                    ToastKind::Success,
+                    format!("드롭된 이미지에서 명함 {added}건을 대기열에 추가했습니다."),
+                );
+            }
+        } else if let Some(file) = dropped.into_iter().next() {
+            let label = file
+                .path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "scan.png".into());
             let img = file
                 .path
                 .as_ref()
@@ -756,7 +778,11 @@ impl VeridexApp {
                         .and_then(|b| image::load_from_memory(b).ok())
                 });
             if let Some(image) = img {
-                self.open_draft_with_image(image, "드롭된 명함 이미지를 불러왔습니다.");
+                self.import_single_or_sheet_image(
+                    &label,
+                    image,
+                    "드롭된 명함 이미지를 불러왔습니다.",
+                );
             } else {
                 self.toasts
                     .push(ToastKind::Warning, "지원하지 않는 이미지 파일 형식입니다.");
@@ -775,7 +801,8 @@ impl VeridexApp {
                         img_data.height as u32,
                         img_data.bytes.into_owned(),
                     ) {
-                        self.open_draft_with_image(
+                        self.import_single_or_sheet_image(
+                            "clipboard.png",
                             image::DynamicImage::ImageRgba8(rgba),
                             "클립보드 명함 이미지를 붙여넣었습니다.",
                         );
@@ -855,6 +882,45 @@ impl VeridexApp {
             }
         }
         let _ = p;
+    }
+
+    fn import_single_or_sheet_image(
+        &mut self,
+        label: &str,
+        img: image::DynamicImage,
+        single_notice: &str,
+    ) {
+        let sheet = veridex_vision::detect_sheet_cards(&img, veridex_vision::MAX_CARDS_PER_SHEET);
+        if sheet.cards.len() >= 2 {
+            let count = sheet.cards.len();
+            let jid = self.next_batch_job_id;
+            self.next_batch_job_id += 1;
+            let mut modal = BatchModalState::new(jid);
+            modal.sheet_preview = Some(veridex_vision::render_sheet_preview(&img, &sheet.cards));
+            modal.last_split_notice = Some(format!(
+                "'{label}'에서 명함 {count}장을 자동 분리했습니다 (최대 {}장).",
+                veridex_vision::MAX_CARDS_PER_SHEET
+            ));
+            for card in sheet.cards {
+                modal.items.push(crate::batch_modal::BatchItem {
+                    file_name: format!("{label} #{:02}", card.index),
+                    path: None,
+                    source_image: Some(card.image),
+                    status: crate::batch_modal::BatchItemStatus::Pending,
+                    draft: None,
+                });
+            }
+            if let Some((idx, first_img)) = modal.next_pending_dispatch() {
+                self.dispatch_batch_item(jid, idx, first_img);
+            }
+            self.batch_modal = Some(modal);
+            self.toasts.push(
+                ToastKind::Success,
+                format!("스캔 이미지에서 명함 {count}장을 자동 분리했습니다!"),
+            );
+        } else {
+            self.open_draft_with_image(img, single_notice);
+        }
     }
 
     fn open_draft_with_image(&mut self, img: image::DynamicImage, notice: &str) {
@@ -952,6 +1018,18 @@ impl VeridexApp {
                 index,
                 image,
             } => {
+                self.dispatch_batch_item(job_id, index, *image);
+                self.batch_modal = Some(modal);
+            }
+            BatchAction::RotateAndReextract {
+                job_id,
+                index,
+                image,
+            } => {
+                self.textures
+                    .remove(&format!("batch::{job_id}::{index}::front"));
+                self.textures
+                    .remove(&format!("batch::{job_id}::{index}::logo"));
                 self.dispatch_batch_item(job_id, index, *image);
                 self.batch_modal = Some(modal);
             }
@@ -1077,7 +1155,7 @@ impl VeridexApp {
                     if ui
                         .button("일괄 등록")
                         .on_hover_text(
-                            "여러 장의 명함 이미지 또는 폴더를 한 번에 불러와 추출·검수합니다",
+                            "여러 명함 파일·폴더 또는 다중 스캔 시트(1장당 최대 12장 자동 분할) 일괄 등록",
                         )
                         .clicked()
                     {

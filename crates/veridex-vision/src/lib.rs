@@ -7,6 +7,7 @@ pub mod local_ocr;
 pub mod ocr;
 pub mod parser;
 pub mod preprocess;
+pub mod sheet;
 pub mod theme;
 pub mod types;
 
@@ -26,6 +27,10 @@ pub use ocr::{
 pub use parser::{parse_ocr_lines, parse_raw_text};
 pub use preprocess::{
     auto_rectify, detect_card_quad, full_frame_quad, order_quad, rectify_perspective, rotate_90,
+};
+pub use sheet::{
+    detect_sheet_cards, render_sheet_preview, DetectedSheetCard, SheetDetectionResult,
+    MAX_CARDS_PER_SHEET,
 };
 pub use theme::{analyze_visual_theme, lab_to_rgb, rgb_to_lab, Lab};
 pub use types::{NormRect, Point2f, Result, VisionError};
