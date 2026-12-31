@@ -3,6 +3,14 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.0.4] - 2026-12-31
+### Added
+- Executive 2-panel Master-Detail PC desktop shell (`app.rs`) connected to `LocalRepository`.
+- Dedicated background `tokio` worker runtime bridge (`async_bus.rs`) for non-blocking future OCR/sync operations.
+- Toast notification queue and sync status indicator (`state.rs`).
+- Built-in `"샘플 명함 추가"` showcase generator with 3 realistic executive business cards (`samples.rs`).
+- Persistent Light/Dark theme setting and live important-memo checkbox toggling with genuine Bold Korean glyphs.
+
 ## [0.0.3] - 2026-12-31
 ### Added
 - `veridex-sync` atomic per-card `AssetStore` (`cards/<uuid>/{card.json, *.png}`) with SHA-256 content hashing and path-traversal validation (`assets.rs`).
