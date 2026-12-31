@@ -220,13 +220,15 @@ pub fn render_dual_company_inline(
     });
 }
 
-/// Renders the rich executive card visual header with GPU rounded texture/gradient background.
+/// Renders the rich executive card visual header with GPU rounded texture/gradient background
+/// and WCAG auto-contrast readability scrim.
 pub fn render_executive_card_header(
     ui: &mut egui::Ui,
     card: &BusinessCard,
     logo_tex: Option<&TextureHandle>,
     portrait_tex: Option<&TextureHandle>,
     bg_tex: Option<&TextureHandle>,
+    emphasize_background: bool,
     p: Palette,
 ) {
     let primary = hex_to_color32(&card.visual_theme.primary_color, p.accent_navy);
@@ -238,6 +240,7 @@ pub fn render_executive_card_header(
 
     // Reserve painter slots behind foreground content for exact dynamic-height GPU backgrounds
     let bg_idx = ui.painter().add(Shape::Noop);
+    let scrim_idx = ui.painter().add(Shape::Noop);
     let border_idx = ui.painter().add(Shape::Noop);
 
     let frame_resp = egui::Frame::new()
@@ -374,6 +377,26 @@ pub fn render_executive_card_header(
         ),
     };
     ui.painter().set(bg_idx, bg_shape);
+
+    // WCAG auto-contrast readability scrim layered over complex textures/patterns
+    let eff_opacity = if emphasize_background {
+        0.0
+    } else {
+        card.visual_theme.overlay_opacity.clamp(0.0, 0.85)
+    };
+    if eff_opacity > 0.01 {
+        let alpha = (eff_opacity * 255.0).round() as u8;
+        let scrim_color = if dark_bg {
+            Color32::from_rgba_unmultiplied(10, 15, 28, alpha)
+        } else {
+            Color32::from_rgba_unmultiplied(250, 248, 244, alpha)
+        };
+        ui.painter().set(
+            scrim_idx,
+            Shape::rect_filled(card_rect, CornerRadius::same(radius as u8), scrim_color),
+        );
+    }
+
     ui.painter().set(
         border_idx,
         Shape::rect_stroke(

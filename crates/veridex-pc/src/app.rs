@@ -59,6 +59,8 @@ pub struct VeridexApp {
     ai_config: AiProviderConfig,
     auto_extract_on_import: bool,
     extracting: bool,
+    compare_original: bool,
+    emphasize_bg: bool,
     started_at: Instant,
     auto_exit_after: Option<Duration>,
     frames_rendered: u64,
@@ -124,6 +126,8 @@ impl VeridexApp {
             ai_config,
             auto_extract_on_import,
             extracting: false,
+            compare_original: false,
+            emphasize_bg: false,
             started_at: Instant::now(),
             auto_exit_after,
             frames_rendered: 0,
@@ -1006,15 +1010,95 @@ impl VeridexApp {
                             let key = card_asset_key(&card.id, f);
                             self.textures.get_or_load_path(ctx, &key, &path)
                         });
+                        let orig_tex = card.assets.original_front.as_deref().and_then(|f| {
+                            let path = self.repo.asset_path(&card.id, f)?;
+                            let key = card_asset_key(&card.id, f);
+                            self.textures.get_or_load_path(ctx, &key, &path)
+                        });
 
-                        render_executive_card_header(
-                            ui,
-                            &card,
-                            logo_tex.as_ref(),
-                            portrait_tex.as_ref(),
-                            bg_tex.as_ref(),
-                            p,
-                        );
+                        if self.compare_original {
+                            if let Some(otex) = orig_tex.as_ref() {
+                                egui::Frame::new()
+                                    .fill(p.surface_bg)
+                                    .stroke(Stroke::new(1.5_f32, p.accent_gold))
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.vertical_centered(|ui| {
+                                            ui.add(
+                                                egui::Image::new(otex)
+                                                    .max_size(Vec2::new(680.0, 260.0))
+                                                    .corner_radius(CornerRadius::same(8)),
+                                            );
+                                        });
+                                    });
+                            } else {
+                                render_executive_card_header(
+                                    ui,
+                                    &card,
+                                    logo_tex.as_ref(),
+                                    portrait_tex.as_ref(),
+                                    bg_tex.as_ref(),
+                                    self.emphasize_bg,
+                                    p,
+                                );
+                            }
+                        } else {
+                            render_executive_card_header(
+                                ui,
+                                &card,
+                                logo_tex.as_ref(),
+                                portrait_tex.as_ref(),
+                                bg_tex.as_ref(),
+                                self.emphasize_bg,
+                                p,
+                            );
+                        }
+
+                        // Compact visual theme & contrast control bar
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            egui::Frame::new()
+                                .fill(p.surface_elevated)
+                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "배경: {} · {}",
+                                            card.visual_theme.background_type.label_ko(),
+                                            card.visual_theme.color_family.label_ko()
+                                        ))
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                    );
+                                });
+                            ui.add_space(6.0);
+                            let mut op = card.visual_theme.overlay_opacity;
+                            ui.label(RichText::new("오버레이").size(11.0).color(p.text_muted));
+                            let slider_changed = ui
+                                .add(
+                                    egui::Slider::new(&mut op, 0.0..=0.75)
+                                        .show_value(false)
+                                        .text(""),
+                                )
+                                .on_hover_text("배경 무늬 위 텍스트 가독성 오버레이 투명도")
+                                .changed();
+                            if slider_changed {
+                                if let Ok(Some(mut latest)) = self.repo.get_card(&card.id) {
+                                    latest.visual_theme.overlay_opacity = op;
+                                    latest.touch("pc-windows");
+                                    let _ = self.repo.upsert_card(&latest, true);
+                                    self.reload_cards();
+                                }
+                            }
+                            ui.checkbox(&mut self.emphasize_bg, "배경 그래픽 강조");
+                            if orig_tex.is_some() {
+                                ui.toggle_value(&mut self.compare_original, "원본 명함 비교");
+                            }
+                        });
 
                         ui.add_space(16.0);
 
