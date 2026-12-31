@@ -3,6 +3,13 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.3.0] - 2026-12-31
+### Added
+- Shared dual-mode OCR types (`OcrWord`, `OcrLine`, `ExtractionMode`, `AiProviderKind`, `AiProviderConfig`, `ExtractionResult`) (`ocr.rs`).
+- Genuine in-memory Windows WinRT `Windows.Media.Ocr` engine (`local_ocr.rs`) supporting Korean (`ko`) primary + English (`en-US`) secondary pass with exact normalized word/line bounding boxes.
+- End-to-end offline extraction pipeline (`extract_local`) integrating rectification, WinRT OCR, CIELAB theme analysis, and text-masked logo/portrait/background extraction.
+- Deterministic WinRT OCR integration test on rendered bitmap text.
+
 ## [0.2.3] - 2026-12-31
 ### Added
 - Interactive Graphic & Region Crop Inspector (`crop_editor.rs`) with drag-to-crop logo/portrait boxes, optional ΔE background-to-alpha logo transparency, one-click auto perspective rectification, background re-extraction, and pixel eyedropper color picker.
