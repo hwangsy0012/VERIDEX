@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 license = "MIT"
 authors = ["Seongyoon Hwang"]
@@ -23,16 +23,13 @@ veridex-sync = { path = "crates/veridex-sync" }
 # GUI
 eframe = "0.31"
 egui = "0.31"
-egui_extras = { version = "0.31", features = ["all_loaders"] }
 
 # Core / Serialization / Time / IDs
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
 uuid = { version = "1", features = ["v7", "v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
-anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

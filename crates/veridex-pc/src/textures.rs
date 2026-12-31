@@ -48,7 +48,6 @@ impl TextureCache {
     }
 
     /// Uploads an in-memory `DynamicImage` under `key`, replacing any prior version.
-    #[allow(dead_code)]
     pub fn put_image(
         &mut self,
         ctx: &Context,
@@ -61,7 +60,6 @@ impl TextureCache {
     }
 
     /// Returns a cached texture without touching disk.
-    #[allow(dead_code)]
     pub fn get(&mut self, key: &str) -> Option<TextureHandle> {
         let handle = self.entries.get(key)?.clone();
         self.touch(key);

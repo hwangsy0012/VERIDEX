@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.9.2] - 2026-12-31
+### 개선
+- Cargo 워크스페이스 및 크레이트 매니페스트 경고 제로(0) 정리 (`anyhow`, `toml`, `egui_extras`, `veridex-core`의 `thiserror` 제거 및 `serde_json`을 `[dev-dependencies]`로 이동)
+- `veridex-pc` 전체 런타임 `.unwrap()` 0건 확인(시작 시 DB/Tokio 초기화 2곳 `.expect()`만 유지)
+- `TextureCache` 불필요 `#[allow(dead_code)]` 제거 및 단축키 툴팁(`Ctrl+N`, `Ctrl+E`) 보강
+
 ## [0.9.1] - 2026-12-31
 ### 검증
 - 모바일(iOS/Android) 크로스플랫폼 호환성 통합 테스트(`veridex-sync/tests/mobile_cross_platform.rs`) 추가

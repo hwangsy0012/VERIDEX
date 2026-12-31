@@ -17,7 +17,6 @@ veridex-vision.workspace = true
 veridex-sync.workspace = true
 eframe.workspace = true
 egui.workspace = true
-egui_extras.workspace = true
 tokio.workspace = true
 directories.workspace = true
 chrono.workspace = true

@@ -1003,7 +1003,7 @@ impl VeridexApp {
                     .corner_radius(CornerRadius::same(6));
                     if ui
                         .add(new_btn)
-                        .on_hover_text("새 명함 사진과 인적사항을 등록합니다")
+                        .on_hover_text("새 명함 사진과 인적사항을 등록합니다 (Ctrl+N)")
                         .clicked()
                     {
                         self.form_draft = Some(CardFormDraft::blank());
@@ -1585,7 +1585,11 @@ impl VeridexApp {
                                             {
                                                 self.delete_confirm_id = Some(card.id.clone());
                                             }
-                                            if ui.button("편집").clicked() {
+                                            if ui
+                                                .button("편집")
+                                                .on_hover_text("명함 정보 편집 (Ctrl+E)")
+                                                .clicked()
+                                            {
                                                 self.form_draft =
                                                     Some(CardFormDraft::from_card(&card));
                                             }

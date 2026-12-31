@@ -9,7 +9,8 @@ description = "Core domain models, schema v1, color contrast, search normalizati
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
