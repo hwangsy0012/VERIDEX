@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.2.1] - 2026-12-31
+### Added
+- Pure-Rust CIELAB (D65) color space conversion and ΔE76 perceptual distance (`veridex-vision/src/theme.rs`).
+- Deterministic K-Means++ palette extractor (`primary`, `secondary`, `accent`, WCAG contrast `recommended_text_color`, `color_family`).
+- Spatial gradient & edge-energy background classifier (`Solid`, `Gradient` with angle, `Pattern`, `Texture`) with unit tests.
+
 ## [0.2.0] - 2026-12-31
 ### Added
 - `veridex-vision` geometry types (`Point2f`, `NormRect`, `VisionError`) (`types.rs`).
