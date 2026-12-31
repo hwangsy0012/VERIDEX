@@ -8,6 +8,7 @@ pub mod local_db;
 pub mod oauth;
 pub mod remote;
 pub mod secrets;
+pub mod sync_engine;
 
 pub use assets::{atomic_write, sha256_hex, validate_asset_filename, AssetStore};
 pub use error::{Result, SyncError};
@@ -23,6 +24,7 @@ pub use secrets::{
     delete_secret, has_secret, load_secret, store_secret, KEY_AI_API, KEY_GDRIVE_CLIENT_ID,
     KEY_GDRIVE_CLIENT_SECRET, KEY_GDRIVE_REFRESH_TOKEN,
 };
+pub use sync_engine::{sync_with_remote, SyncReport};
 
 pub fn storage_module_name() -> &'static str {
     "veridex-sync"

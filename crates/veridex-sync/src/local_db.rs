@@ -27,6 +27,7 @@ pub struct CardSyncMeta {
     pub local_revision: u64,
     pub remote_revision: u64,
     pub content_hash: String,
+    pub last_synced_hash: String,
     pub dirty: bool,
     pub last_synced_at: Option<DateTime<Utc>>,
 }
@@ -115,6 +116,7 @@ impl LocalRepository {
                 local_revision INTEGER NOT NULL DEFAULT 1,
                 remote_revision INTEGER NOT NULL DEFAULT 0,
                 content_hash TEXT NOT NULL DEFAULT '',
+                last_synced_hash TEXT NOT NULL DEFAULT '',
                 dirty INTEGER NOT NULL DEFAULT 1,
                 last_synced_at TEXT,
                 FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE
@@ -167,6 +169,21 @@ impl LocalRepository {
                     params![cho, digits, c.id],
                 )?;
             }
+        }
+        let mut s_stmt = self.conn.prepare("PRAGMA table_info(sync_state)")?;
+        let s_cols: Vec<String> = s_stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(std::result::Result::ok)
+            .collect();
+        if !s_cols.iter().any(|c| c == "last_synced_hash") {
+            self.conn.execute(
+                "ALTER TABLE sync_state ADD COLUMN last_synced_hash TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+            self.conn.execute(
+                "UPDATE sync_state SET last_synced_hash = content_hash WHERE dirty = 0",
+                [],
+            )?;
         }
         Ok(())
     }
@@ -611,12 +628,12 @@ impl LocalRepository {
             .conn
             .query_row(
                 r#"
-                SELECT card_id, local_revision, remote_revision, content_hash, dirty, last_synced_at
+                SELECT card_id, local_revision, remote_revision, content_hash, last_synced_hash, dirty, last_synced_at
                 FROM sync_state WHERE card_id = ?1
                 "#,
                 params![card_id],
                 |r| {
-                    let last_synced_str: Option<String> = r.get(5)?;
+                    let last_synced_str: Option<String> = r.get(6)?;
                     let last_synced_at = last_synced_str
                         .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                         .map(|d| d.with_timezone(&Utc));
@@ -625,7 +642,8 @@ impl LocalRepository {
                         local_revision: r.get::<_, i64>(1)? as u64,
                         remote_revision: r.get::<_, i64>(2)? as u64,
                         content_hash: r.get(3)?,
-                        dirty: r.get::<_, i64>(4)? != 0,
+                        last_synced_hash: r.get(4)?,
+                        dirty: r.get::<_, i64>(5)? != 0,
                         last_synced_at,
                     })
                 },
@@ -640,7 +658,7 @@ impl LocalRepository {
         self.conn.execute(
             r#"
             UPDATE sync_state
-            SET local_revision = ?2, remote_revision = ?2, content_hash = ?3, dirty = 0, last_synced_at = ?4
+            SET local_revision = ?2, remote_revision = ?2, content_hash = ?3, last_synced_hash = ?3, dirty = 0, last_synced_at = ?4
             WHERE card_id = ?1
             "#,
             params![card_id, revision as i64, content_hash, now],

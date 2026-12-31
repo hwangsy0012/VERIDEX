@@ -3,6 +3,13 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.7.2] - 2026-12-31
+### 추가
+- 양방향 델타 동기화 엔진(`veridex-sync/src/sync_engine.rs`) 구현
+  - `sync_with_remote(&mut LocalRepository, &RemoteBackend) -> Result<SyncReport>`
+  - 신규 로컬 카드 업로드, 신규 원격 카드 하이드레이션(모든 이미지 에셋 포함), 동시 수정 시 `merge_cards` 무손실 메모 ID 합집합 병합, 삭제(tombstone) 전파, 변경 없는 카드/에셋 스킵
+- PC ↔ `LocalFolderRemoteStorage` ↔ 모바일 시뮬레이션 통합 테스트 추가 (오프라인 분기 수정, 중요 메모 체크 동기화, 삭제 전파, 재동기화 스킵 검증)
+
 ## [0.7.1] - 2026-12-31
 ### Added
 - Unified `RemoteBackend` (`GoogleDrive` / `LocalFolder`) in `veridex-sync/src/remote.rs` implementing standard `<TargetFolder>/index.json` + `cards/<uuid>/{card.json, *.png}` upload/download with SHA-256 skip-unchanged asset optimization.
