@@ -40,17 +40,17 @@
 모든 Cargo 캐시(`CARGO_HOME`), 빌드 산출물(`CARGO_TARGET_DIR`), 로컬 데이터(`VERIDEX_DATA_DIR`)는 프로젝트 내부 `.rust-env/`에 격리됩니다.
 
 ## 상세 문서
-- [USER_GUIDE.md](USER_GUIDE.md) — **v1.2.5 사용자 가이드** (설치·등록·PDF/TIFF·일괄 정밀모드·목록 우클릭 메뉴·인쇄·외부 AI 연결 확인·OCR·메모·검색·동기화·백업·단축키)
+- [USER_GUIDE.md](USER_GUIDE.md) — **v1.2.6 사용자 가이드** (설치·등록·PDF/TIFF·일괄 정밀모드·목록 우클릭 메뉴·인쇄·외부 AI 연결 확인·전역 오버레이 투명도·OCR·메모·검색·동기화·백업·단축키)
 - [명함관리_프로그램_기획서_및_작성계획.md](명함관리_프로그램_기획서_및_작성계획.md) — 전체 기획서 및 로드맵
-- [CHANGELOG.md](CHANGELOG.md) — 버전별 변경 이력 (`v0.0.1` ~ `v1.2.5`)
+- [CHANGELOG.md](CHANGELOG.md) — 버전별 변경 이력 (`v0.0.1` ~ `v1.2.6`)
 
-## 다운로드 및 배포 파일 (`releases/v1.2.5/`)
-- **설치 버전 (Setup)**: `releases/v1.2.5/VERIDEX-v1.2.5-windows-x64-setup.exe` — 순수 Rust 네이티브 GUI 설치 마법사(바로가기·시작 메뉴·제거기 `uninstall.exe` 포함)
-- **포터블 버전 (Portable)**: `releases/v1.2.5/VERIDEX-v1.2.5-windows-x64-portable.zip` — 무설치 USB/폴더 휴대 실행판(`portable.flag` 포함, 모든 데이터는 `.\data\`에 저장)
-- **무결성 체크섬**: `releases/v1.2.5/VERIDEX-v1.2.5-windows-x64-SHA256SUMS.txt`
+## 다운로드 및 배포 파일 (`releases/v1.2.6/`)
+- **설치 버전 (Setup)**: `releases/v1.2.6/VERIDEX-v1.2.6-windows-x64-setup.exe` — 순수 Rust 네이티브 GUI 설치 마법사(바로가기·시작 메뉴·제거기 `uninstall.exe` 포함)
+- **포터블 버전 (Portable)**: `releases/v1.2.6/VERIDEX-v1.2.6-windows-x64-portable.zip` — 무설치 USB/폴더 휴대 실행판(`portable.flag` 포함, 모든 데이터는 `.\data\`에 저장)
+- **무결성 체크섬**: `releases/v1.2.6/VERIDEX-v1.2.6-windows-x64-SHA256SUMS.txt`
 
 ## 릴리스 빌드 패키징
 ```powershell
 .\scripts\build-release.ps1
 ```
-실행 시 `dist/` 및 `releases/v1.2.5/`에 `setup.exe`, `portable.zip`, `SHA256SUMS.txt`가 자동 생성됩니다.
+실행 시 `dist/` 및 `releases/v1.2.6/`에 `setup.exe`, `portable.zip`, `SHA256SUMS.txt`가 자동 생성됩니다.

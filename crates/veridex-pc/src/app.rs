@@ -18,7 +18,7 @@ use crate::async_bus::{AsyncBus, BackgroundCommand, BackgroundEvent};
 use crate::batch_modal::{BatchAction, BatchModalState};
 use crate::card_visual::{
     hex_to_color32, render_dual_company_inline, render_dual_company_inline_text,
-    render_executive_card_header,
+    render_executive_card_header, DEFAULT_GLOBAL_OVERLAY_OPACITY, MAX_OVERLAY_OPACITY,
 };
 use crate::crop_editor::{CropInspectorAction, CropInspectorState};
 use crate::fonts::{bold_family, configure_korean_fonts, extrabold_family};
@@ -109,6 +109,8 @@ pub struct VeridexApp {
     last_synced_at: Option<chrono::DateTime<chrono::Local>>,
     compare_original: bool,
     emphasize_bg: bool,
+    global_overlay_enabled: bool,
+    global_overlay_opacity: f32,
     show_foreign_profile: bool,
     is_portable: bool,
     started_at: Instant,
@@ -126,6 +128,16 @@ impl VeridexApp {
             Some("dark") => ThemeMode::Dark,
             _ => ThemeMode::Light,
         };
+        let (global_overlay_enabled, global_overlay_opacity) = parse_global_overlay_settings(
+            repo.get_setting("global_overlay_enabled")
+                .ok()
+                .flatten()
+                .as_deref(),
+            repo.get_setting("global_overlay_opacity")
+                .ok()
+                .flatten()
+                .as_deref(),
+        );
         apply_executive_theme(&cc.egui_ctx, theme_mode);
 
         let async_bus = AsyncBus::new(cc.egui_ctx.clone());
@@ -230,6 +242,8 @@ impl VeridexApp {
             last_synced_at: None,
             compare_original: false,
             emphasize_bg: false,
+            global_overlay_enabled,
+            global_overlay_opacity,
             show_foreign_profile: false,
             is_portable,
             started_at: Instant::now(),
@@ -1515,6 +1529,8 @@ impl VeridexApp {
                                 self.batch_precision_mode,
                                 self.sync_settings.clone(),
                                 has_secret(veridex_sync::KEY_GDRIVE_REFRESH_TOKEN),
+                                self.global_overlay_enabled,
+                                self.global_overlay_opacity,
                             ));
                         }
                         if ui.button(self.theme_mode.label()).clicked() {
@@ -2212,6 +2228,8 @@ impl VeridexApp {
                                 portrait_tex.as_ref(),
                                 bg_tex.as_ref(),
                                 self.emphasize_bg,
+                                self.global_overlay_enabled
+                                    .then_some(self.global_overlay_opacity),
                                 showing_foreign,
                                 p,
                             );
@@ -2237,22 +2255,62 @@ impl VeridexApp {
                                     );
                                 });
                             ui.add_space(6.0);
-                            let mut op = card.visual_theme.overlay_opacity;
-                            ui.label(RichText::new("오버레이").size(11.0).color(p.text_muted));
-                            let slider_changed = ui
-                                .add(
-                                    egui::Slider::new(&mut op, 0.0..=0.75)
+                            if self.global_overlay_enabled {
+                                let pct = (self.global_overlay_opacity * 100.0).round() as i32;
+                                ui.label(
+                                    RichText::new(format!("오버레이 (전역 {pct}%)"))
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                                let changed = ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.global_overlay_opacity,
+                                            0.0..=MAX_OVERLAY_OPACITY,
+                                        )
                                         .show_value(false)
                                         .text(""),
-                                )
-                                .on_hover_text("배경 무늬 위 텍스트 가독성 오버레이 투명도")
-                                .changed();
-                            if slider_changed {
-                                if let Ok(Some(mut latest)) = self.repo.get_card(&card.id) {
-                                    latest.visual_theme.overlay_opacity = op;
-                                    latest.touch("pc-windows");
-                                    let _ = self.repo.upsert_card(&latest, true);
-                                    self.reload_cards();
+                                    )
+                                    .on_hover_text(
+                                        "전역 오버레이 투명도 조정 (설정 → 테마 및 관리에서 해제 가능)",
+                                    )
+                                    .changed();
+                                if changed {
+                                    self.global_overlay_opacity =
+                                        self.global_overlay_opacity.clamp(0.0, MAX_OVERLAY_OPACITY);
+                                    let _ = self.repo.set_setting(
+                                        "global_overlay_opacity",
+                                        &format!("{:.3}", self.global_overlay_opacity),
+                                    );
+                                }
+                            } else {
+                                let mut op = card
+                                    .visual_theme
+                                    .overlay_opacity
+                                    .clamp(0.0, MAX_OVERLAY_OPACITY);
+                                let pct = (op * 100.0).round() as i32;
+                                ui.label(
+                                    RichText::new(format!("오버레이 ({pct}%)"))
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                                let slider_changed = ui
+                                    .add(
+                                        egui::Slider::new(&mut op, 0.0..=MAX_OVERLAY_OPACITY)
+                                            .show_value(false)
+                                            .text(""),
+                                    )
+                                    .on_hover_text(
+                                        "이 명함의 배경 위 텍스트 가독성 오버레이 투명도",
+                                    )
+                                    .changed();
+                                if slider_changed {
+                                    if let Ok(Some(mut latest)) = self.repo.get_card(&card.id) {
+                                        latest.visual_theme.overlay_opacity = op;
+                                        latest.touch("pc-windows");
+                                        let _ = self.repo.upsert_card(&latest, true);
+                                        self.reload_cards();
+                                    }
                                 }
                             }
                             ui.checkbox(&mut self.emphasize_bg, "배경 그래픽 강조");
@@ -3793,6 +3851,41 @@ impl VeridexApp {
                 let _ = self.repo.set_setting("theme_mode", mode_str);
                 self.settings_modal = Some(modal);
             }
+            SettingsAction::SetGlobalOverlay { enabled, opacity } => {
+                let clamped = opacity.clamp(0.0, MAX_OVERLAY_OPACITY);
+                self.global_overlay_enabled = enabled;
+                self.global_overlay_opacity = clamped;
+                let _ = self.repo.set_setting(
+                    "global_overlay_enabled",
+                    if enabled { "true" } else { "false" },
+                );
+                let _ = self
+                    .repo
+                    .set_setting("global_overlay_opacity", &format!("{clamped:.3}"));
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::ApplyOverlayToAllCards(opacity) => {
+                let clamped = opacity.clamp(0.0, MAX_OVERLAY_OPACITY);
+                let mut updated = 0usize;
+                for c in self.cards.clone() {
+                    if let Ok(Some(mut latest)) = self.repo.get_card(&c.id) {
+                        latest.visual_theme.overlay_opacity = clamped;
+                        latest.touch("pc-windows");
+                        if self.repo.upsert_card(&latest, true).is_ok() {
+                            updated += 1;
+                        }
+                    }
+                }
+                self.reload_cards();
+                self.toasts.push(
+                    ToastKind::Success,
+                    format!(
+                        "저장된 명함 {updated}건에 오버레이 투명도 {}%를 일괄 적용했습니다.",
+                        (clamped * 100.0).round() as i32
+                    ),
+                );
+                self.settings_modal = Some(modal);
+            }
             SettingsAction::SaveApiKey(key) => {
                 match store_secret(KEY_AI_API, &key) {
                     Ok(()) => self.toasts.push(
@@ -4200,6 +4293,19 @@ fn safe_export_stem(raw: &str) -> String {
     }
 }
 
+fn parse_global_overlay_settings(
+    enabled_raw: Option<&str>,
+    opacity_raw: Option<&str>,
+) -> (bool, f32) {
+    let enabled = enabled_raw == Some("true");
+    let opacity = opacity_raw
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, MAX_OVERLAY_OPACITY))
+        .unwrap_or(DEFAULT_GLOBAL_OVERLAY_OPACITY);
+    (enabled, opacity)
+}
+
 fn format_card_clipboard_summary(card: &BusinessCard) -> String {
     let p = &card.profile;
     let mut lines = Vec::new();
@@ -4366,5 +4472,33 @@ mod tests {
         assert!(text.contains("학위·자격: 공학박사"));
         assert!(text.contains("직통전화: 02-111-2222"));
         assert!(text.contains("[06234] 서울시 강남구 테헤란로 1"));
+    }
+
+    #[test]
+    fn parses_global_overlay_settings_with_clamping_and_fallbacks() {
+        assert_eq!(
+            parse_global_overlay_settings(None, None),
+            (false, DEFAULT_GLOBAL_OVERLAY_OPACITY)
+        );
+        assert_eq!(
+            parse_global_overlay_settings(Some("true"), Some("0.55")),
+            (true, 0.55)
+        );
+        assert_eq!(
+            parse_global_overlay_settings(Some("false"), Some("1.9")),
+            (false, MAX_OVERLAY_OPACITY)
+        );
+        assert_eq!(
+            parse_global_overlay_settings(Some("true"), Some("-0.25")),
+            (true, 0.0)
+        );
+        assert_eq!(
+            parse_global_overlay_settings(Some("true"), Some("NaN")),
+            (true, DEFAULT_GLOBAL_OVERLAY_OPACITY)
+        );
+        assert_eq!(
+            parse_global_overlay_settings(Some("true"), Some("bad")),
+            (true, DEFAULT_GLOBAL_OVERLAY_OPACITY)
+        );
     }
 }

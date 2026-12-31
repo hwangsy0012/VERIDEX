@@ -241,6 +241,25 @@ pub fn render_dual_company_inline(
     );
 }
 
+pub const MAX_OVERLAY_OPACITY: f32 = 0.85;
+pub const DEFAULT_GLOBAL_OVERLAY_OPACITY: f32 = 0.25;
+
+/// Resolves the effective header readability scrim opacity.
+/// When `emphasize_background` is enabled, returns `0.0`.
+/// Otherwise uses `global_override` when enabled, or falls back to `card_opacity`, clamped to `0.0..=0.85`.
+pub fn resolve_effective_overlay_opacity(
+    card_opacity: f32,
+    global_override: Option<f32>,
+    emphasize_background: bool,
+) -> f32 {
+    if emphasize_background {
+        return 0.0;
+    }
+    global_override
+        .unwrap_or(card_opacity)
+        .clamp(0.0, MAX_OVERLAY_OPACITY)
+}
+
 /// Renders the rich executive card visual header with GPU rounded texture/gradient background
 /// and WCAG auto-contrast readability scrim. When `show_foreign` is `true` and the card has
 /// foreign/back-side details, displays the foreign-language header with a subtle badge.
@@ -252,6 +271,7 @@ pub fn render_executive_card_header(
     portrait_tex: Option<&TextureHandle>,
     bg_tex: Option<&TextureHandle>,
     emphasize_background: bool,
+    global_overlay_opacity: Option<f32>,
     show_foreign: bool,
     p: Palette,
 ) {
@@ -450,11 +470,11 @@ pub fn render_executive_card_header(
     ui.painter().set(bg_idx, bg_shape);
 
     // WCAG auto-contrast readability scrim layered over complex textures/patterns
-    let eff_opacity = if emphasize_background {
-        0.0
-    } else {
-        card.visual_theme.overlay_opacity.clamp(0.0, 0.85)
-    };
+    let eff_opacity = resolve_effective_overlay_opacity(
+        card.visual_theme.overlay_opacity,
+        global_overlay_opacity,
+        emphasize_background,
+    );
     if eff_opacity > 0.01 {
         let alpha = (eff_opacity * 255.0).round() as u8;
         let scrim_color = if dark_bg {
@@ -477,4 +497,24 @@ pub fn render_executive_card_header(
             egui::StrokeKind::Inside,
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_effective_overlay_opacity_with_global_override_and_clamping() {
+        assert!((resolve_effective_overlay_opacity(0.32, None, false) - 0.32).abs() < 1e-6);
+        assert!((resolve_effective_overlay_opacity(0.32, Some(0.55), false) - 0.55).abs() < 1e-6);
+        assert_eq!(
+            resolve_effective_overlay_opacity(0.32, Some(0.55), true),
+            0.0
+        );
+        assert_eq!(resolve_effective_overlay_opacity(-0.4, None, false), 0.0);
+        assert_eq!(
+            resolve_effective_overlay_opacity(0.2, Some(1.5), false),
+            MAX_OVERLAY_OPACITY
+        );
+    }
 }

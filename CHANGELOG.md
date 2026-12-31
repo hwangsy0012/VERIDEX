@@ -3,6 +3,18 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.2.6] - 2027-01-01
+### 추가 및 개선
+- **명함 오버레이 투명도 전역 설정 옵션 추가** (`veridex-pc/src/card_visual.rs`, `settings_modal.rs`, `app.rs`)
+  - `resolve_effective_overlay_opacity()` / `MAX_OVERLAY_OPACITY (0.85)` / `DEFAULT_GLOBAL_OVERLAY_OPACITY (0.25)` 헬퍼 추가 및 `render_executive_card_header()`에 전역 오버라이드 연동 (`배경 그래픽 강조` 체크 시 항상 `0.0` 적용 유지)
+  - **설정 → 테마 및 관리** 탭에 **`명함 오버레이 투명도 (전역 설정)`** 카드 추가:
+    - `모든 명함에 전역 오버레이 투명도 일괄 적용` 체크박스 (SQLite `app_settings` 영구 저장: `global_overlay_enabled`, `global_overlay_opacity`)
+    - 실시간 슬라이더(`0%~85%`), 백분율 표시, 빠른 프리셋 버튼(`0%`, `25%`, `45%`, `65%`, `85%`)
+    - **`[저장된 모든 명함에 현재 값 일괄 기록]`** 버튼: 전역 해제 및 동기화 시에도 유지되도록 모든 명함의 `visual_theme.overlay_opacity`에 현재 값을 직접 기록
+  - **상세 보기 오버레이 슬라이더 연동**: 전역 적용 시 `오버레이 (전역 XX%)`로 표시되며 조절 시 즉시 전역 값 저장·반영, 해제 시 `오버레이 (XX%)`로 선택 명함 개별 조정(범위 `0.0..=0.85` 통일)
+  - 전역 오버레이 우선순위/클램핑 및 설정 파싱/폴백 단위 테스트 2건 추가
+- `releases/v1.2.6/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.2.5] - 2027-01-01
 ### 버그 수정 및 개선
 - **우측 상단 닫기(`×`) 버튼 종료 지연 원인 해결** (`veridex-pc/src/async_bus.rs`, `app.rs`)

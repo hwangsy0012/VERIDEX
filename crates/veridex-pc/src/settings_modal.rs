@@ -4,6 +4,7 @@ use egui::{Color32, CornerRadius, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 use veridex_vision::{AiConnectionTestReport, AiProviderConfig, AiProviderKind, ExtractionMode};
 
+use crate::card_visual::MAX_OVERLAY_OPACITY;
 use crate::fonts::bold_family;
 use crate::theme::{Palette, ThemeMode};
 
@@ -68,6 +69,8 @@ pub struct SettingsModalState {
     pub sync_settings: SyncSettings,
     pub gdrive_secret_input: String,
     pub gdrive_connected: bool,
+    pub global_overlay_enabled: bool,
+    pub global_overlay_opacity: f32,
 }
 
 pub enum SettingsAction {
@@ -93,9 +96,15 @@ pub enum SettingsAction {
     RestoreZip,
     OpenOnboarding,
     ToggleTheme,
+    SetGlobalOverlay {
+        enabled: bool,
+        opacity: f32,
+    },
+    ApplyOverlayToAllCards(f32),
 }
 
 impl SettingsModalState {
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         ai_config: AiProviderConfig,
         api_key_saved: bool,
@@ -103,6 +112,8 @@ impl SettingsModalState {
         batch_precision_mode: bool,
         sync_settings: SyncSettings,
         gdrive_connected: bool,
+        global_overlay_enabled: bool,
+        global_overlay_opacity: f32,
     ) -> Self {
         Self {
             tab: SettingsTab::Extraction,
@@ -116,6 +127,8 @@ impl SettingsModalState {
             sync_settings,
             gdrive_secret_input: String::new(),
             gdrive_connected,
+            global_overlay_enabled,
+            global_overlay_opacity: global_overlay_opacity.clamp(0.0, MAX_OVERLAY_OPACITY),
         }
     }
 
@@ -599,6 +612,88 @@ impl SettingsModalState {
                             action = SettingsAction::ToggleTheme;
                         }
                     });
+                });
+            });
+
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(p.surface_elevated)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new("명함 오버레이 투명도 (전역 설정)")
+                        .family(bold_family())
+                        .size(13.0)
+                        .color(p.text_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "명함 상세 헤더 배경 위 텍스트 가독성 오버레이의 투명도를 모든 명함에 전역으로 적용합니다.",
+                    )
+                    .size(11.0)
+                    .color(p.text_muted),
+                );
+                ui.add_space(6.0);
+                let mut overlay_changed = ui
+                    .checkbox(
+                        &mut self.global_overlay_enabled,
+                        "모든 명함에 전역 오버레이 투명도 일괄 적용",
+                    )
+                    .changed();
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("전역 투명도").family(bold_family()).size(12.0));
+                    if ui
+                        .add(
+                            egui::Slider::new(
+                                &mut self.global_overlay_opacity,
+                                0.0..=MAX_OVERLAY_OPACITY,
+                            )
+                            .show_value(false),
+                        )
+                        .changed()
+                    {
+                        overlay_changed = true;
+                    }
+                    let pct = (self.global_overlay_opacity * 100.0).round() as i32;
+                    ui.label(
+                        RichText::new(format!("{pct}%"))
+                            .family(bold_family())
+                            .size(12.0)
+                            .color(p.accent_navy),
+                    );
+                    ui.separator();
+                    for preset in [0.0_f32, 0.25, 0.45, 0.65, 0.85] {
+                        let p_pct = (preset * 100.0).round() as i32;
+                        let selected = self.global_overlay_enabled && p_pct == pct;
+                        if ui.selectable_label(selected, format!("{p_pct}%")).clicked() {
+                            self.global_overlay_opacity = preset;
+                            self.global_overlay_enabled = true;
+                            overlay_changed = true;
+                        }
+                    }
+                });
+                if overlay_changed {
+                    action = SettingsAction::SetGlobalOverlay {
+                        enabled: self.global_overlay_enabled,
+                        opacity: self.global_overlay_opacity,
+                    };
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("저장된 모든 명함에 현재 값 일괄 기록")
+                        .on_hover_text(
+                            "전역 적용을 해제하거나 다른 기기와 동기화해도 유지되도록 각 명함의 overlay_opacity에 현재 값을 직접 기록합니다",
+                        )
+                        .clicked()
+                    {
+                        action = SettingsAction::ApplyOverlayToAllCards(self.global_overlay_opacity);
+                    }
                 });
             });
 
