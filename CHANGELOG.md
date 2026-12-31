@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.0.3] - 2026-12-31
+### Added
+- `veridex-sync` atomic per-card `AssetStore` (`cards/<uuid>/{card.json, *.png}`) with SHA-256 content hashing and path-traversal validation (`assets.rs`).
+- `LocalRepository` backed by bundled SQLite (WAL mode, foreign keys, `cards`, `memos`, `sync_state`, `app_settings` tables) with full CRUD, memo importance persistence, soft-delete tombstones, and settings storage (`local_db.rs`).
+- Persistence, asset, and soft-delete unit tests using `tempfile`.
+
 ## [0.0.2] - 2026-12-31
 ### Added
 - `veridex-core` domain models (`BusinessCard`, `ContactProfile`, `CardAssets`, `VisualTheme`, `CardMemo`, `MemoFieldTag`, `CloudIndex`, `SearchFilter`, `SortOrder`) matching `card.json` Schema v1.

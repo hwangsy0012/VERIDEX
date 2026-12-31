@@ -1,7 +1,12 @@
 //! VERIDEX local storage and cross-platform cloud sync library.
-//!
-//! Manages local SQLite indexing, per-card asset folders, exports,
-//! OS keyring secrets, and Google Drive synchronization.
+
+pub mod assets;
+pub mod error;
+pub mod local_db;
+
+pub use assets::{atomic_write, sha256_hex, validate_asset_filename, AssetStore};
+pub use error::{Result, SyncError};
+pub use local_db::{CardSyncMeta, LocalRepository};
 
 pub fn storage_module_name() -> &'static str {
     "veridex-sync"
