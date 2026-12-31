@@ -4,10 +4,11 @@
 
 ---
 
-## 1. 빠른 시작
-- 배포 폴더(`VERIDEX-v1.0.0-windows-x64/`)의 `veridex.exe`를 실행합니다. 별도 런타임이나 DB 설치가 필요 없습니다.
+## 1. 빠른 시작 (설치 버전 / 포터블 버전)
+- **설치 버전 (`VERIDEX-v1.0.1-windows-x64-setup.exe`)**: 관리자 권한 없이 `%LOCALAPPDATA%\Programs\VERIDEX`에 설치되며, 바탕화면·시작 메뉴 바로가기 및 `uninstall.exe`(Windows 앱 목록 제거 지원)를 자동 구성합니다.
+- **포터블 버전 (`VERIDEX-v1.0.1-windows-x64-portable.zip`)**: 원하는 폴더나 USB에 압축을 풀고 `veridex.exe`를 실행합니다. 동봉된 `portable.flag` 파일이 있으면 상단에 `PORTABLE` 배지가 표시되며 모든 DB와 이미지가 실행 파일 옆 `.\data\` 폴더에 저장됩니다.
 - 첫 실행 시 **3단계 시작 가이드(온보딩)**가 표시되며, 원하지 않으면 **건너뛰기**를 누를 수 있습니다. 언제든 **설정 → 테마 및 관리 → 시작 가이드 다시 보기**로 다시 열 수 있습니다.
-- 기본 데이터 경로: Windows 사용자 로컬 앱 데이터 폴더(`%LOCALAPPDATA%\Veridex\VERIDEX\data`) 또는 환경변수 `VERIDEX_DATA_DIR`.
+- 설치 버전 기본 데이터 경로: `%LOCALAPPDATA%\Veridex\VERIDEX\data` (환경변수 `VERIDEX_DATA_DIR` 지정 시 최우선 적용).
 
 ## 2. 명함 등록 및 일괄 등록
 1. **단일 등록 (`Ctrl+N`)**: 상단 `[+ 새 명함 등록]` 버튼 클릭

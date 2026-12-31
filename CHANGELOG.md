@@ -3,6 +3,17 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.0.1] - 2026-12-31
+### 추가
+- Windows 네이티브 GUI 설치/제거 프로그램(`crates/veridex-setup`) 추가
+  - 자체 페이로드 내장형 단일 설치 파일 `VERIDEX-v1.0.1-windows-x64-setup.exe`
+  - 관리자 권한 불필요 사용자 설치(`%LOCALAPPDATA%\Programs\VERIDEX`), 바탕화면·시작 메뉴 바로가기(COM `IShellLinkW`), `HKCU` 제거 레지스트리 및 경량 `uninstall.exe` 지원
+  - `--silent`, `--uninstall`, `--dir`, `--no-shortcuts`, `--no-registry` CLI 옵션 지원
+- 진정한 무설치 포터블 모드(`VERIDEX-v1.0.1-windows-x64-portable.zip`) 지원
+  - 실행 파일 옆 `portable.flag` 또는 `VERIDEX_PORTABLE=1` 감지 시 `.\data\` 자동 사용 및 상단 `PORTABLE` 배지 표시
+- 릴리스 빌드 최적화(`windows_subsystem = "windows"`, `opt-level = "s"`, `lto = "thin"`, `strip = true`)
+- `scripts/build-release.ps1` 통합 패키징 및 `releases/v1.0.1/` GitHub 배포물 추가
+
 ## [1.0.0] - 2026-12-31
 ### 정식 릴리스
 - 첫 실행 3단계 온보딩 마법사(`veridex-pc/src/onboarding.rs`) 추가 (건너뛰기 가능, 설정에서 재실행 지원)

@@ -1,4 +1,5 @@
 //! VERIDEX Desktop Application entry point.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod async_bus;
@@ -38,7 +39,12 @@ fn main() -> eframe::Result {
         .init();
 
     let auto_exit_after = parse_auto_exit();
-    let title = format!("{APP_NAME} v{} — {APP_SUBTITLE}", app_version());
+    let mode_tag = if app::is_portable_mode() {
+        " [Portable]"
+    } else {
+        ""
+    };
+    let title = format!("{APP_NAME} v{}{mode_tag} — {APP_SUBTITLE}", app_version());
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)

@@ -33,17 +33,46 @@ use crate::textures::{card_asset_key, encode_png, TextureCache};
 use crate::theme::{apply_executive_theme, Palette, ThemeMode};
 use crate::viewer_modal::{OriginalViewerState, ViewerAction};
 
-pub fn resolve_data_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("VERIDEX_DATA_DIR") {
-        let p = PathBuf::from(custom);
-        if !p.as_os_str().is_empty() {
-            return p;
+pub fn resolve_data_dir() -> (PathBuf, bool) {
+    let custom_env = std::env::var("VERIDEX_DATA_DIR").ok();
+    let portable_env = std::env::var("VERIDEX_PORTABLE")
+        .ok()
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from));
+    resolve_data_dir_with(custom_env.as_deref(), exe_dir.as_deref(), portable_env)
+}
+
+pub fn is_portable_mode() -> bool {
+    resolve_data_dir().1
+}
+
+pub fn resolve_data_dir_with(
+    custom_env: Option<&str>,
+    exe_dir: Option<&std::path::Path>,
+    portable_env: bool,
+) -> (PathBuf, bool) {
+    if let Some(custom) = custom_env {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return (PathBuf::from(trimmed), false);
+        }
+    }
+    if let Some(dir) = exe_dir {
+        let has_flag = dir.join("portable.flag").exists() || dir.join("veridex.portable").exists();
+        if portable_env || has_flag {
+            return (dir.join("data"), true);
         }
     }
     if let Some(proj) = directories::ProjectDirs::from("com", "Veridex", "VERIDEX") {
-        return proj.data_local_dir().to_path_buf();
+        return (proj.data_local_dir().to_path_buf(), false);
     }
-    PathBuf::from("local_data")
+    (PathBuf::from("local_data"), false)
 }
 
 pub struct VeridexApp {
@@ -78,6 +107,7 @@ pub struct VeridexApp {
     last_synced_at: Option<chrono::DateTime<chrono::Local>>,
     compare_original: bool,
     emphasize_bg: bool,
+    is_portable: bool,
     started_at: Instant,
     auto_exit_after: Option<Duration>,
     frames_rendered: u64,
@@ -86,7 +116,7 @@ pub struct VeridexApp {
 impl VeridexApp {
     pub fn new(cc: &eframe::CreationContext<'_>, auto_exit_after: Option<Duration>) -> Self {
         let font_report = configure_korean_fonts(&cc.egui_ctx);
-        let data_dir = resolve_data_dir();
+        let (data_dir, is_portable) = resolve_data_dir();
         let repo = LocalRepository::open(&data_dir).expect("failed to initialize local repository");
 
         let theme_mode = match repo.get_setting("theme_mode").ok().flatten().as_deref() {
@@ -189,6 +219,7 @@ impl VeridexApp {
             last_synced_at: None,
             compare_original: false,
             emphasize_bg: false,
+            is_portable,
             started_at: Instant::now(),
             auto_exit_after,
             frames_rendered: 0,
@@ -1005,6 +1036,25 @@ impl VeridexApp {
                             .size(11.5)
                             .color(p.accent_gold),
                     );
+                    if self.is_portable {
+                        let badge = egui::Frame::new()
+                            .fill(p.important_bg)
+                            .stroke(Stroke::new(1.0_f32, p.accent_gold))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("PORTABLE")
+                                        .family(bold_family())
+                                        .size(9.5)
+                                        .color(p.accent_gold),
+                                );
+                            });
+                        badge.response.on_hover_text(format!(
+                            "포터블 모드 실행 중 — 데이터 저장 위치: {}",
+                            self.repo.data_dir().display()
+                        ));
+                    }
                     ui.add_space(10.0);
 
                     let new_btn = egui::Button::new(
@@ -2628,5 +2678,42 @@ impl eframe::App for VeridexApp {
         self.render_delete_confirm(ctx, p);
         self.handle_file_drop_and_paste(ctx, p);
         self.render_toasts(ctx, p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_data_dir_respects_custom_env_portable_flag_and_fallback() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("veridex_portable_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // 1. Custom VERIDEX_DATA_DIR always wins and is not marked portable
+        let (p1, port1) = resolve_data_dir_with(Some("C:\\custom\\data"), Some(&tmp_dir), true);
+        assert_eq!(p1, PathBuf::from("C:\\custom\\data"));
+        assert!(!port1);
+
+        // 2. Without portable.flag or env, uses standard OS data directory
+        let (p2, port2) = resolve_data_dir_with(None, Some(&tmp_dir), false);
+        assert!(!port2);
+        assert!(!p2.as_os_str().is_empty());
+
+        // 3. With portable.flag sibling file, switches to exe_dir/data
+        std::fs::write(tmp_dir.join("portable.flag"), "portable").unwrap();
+        let (p3, port3) = resolve_data_dir_with(None, Some(&tmp_dir), false);
+        assert_eq!(p3, tmp_dir.join("data"));
+        assert!(port3);
+
+        // 4. With VERIDEX_PORTABLE=1 even without flag file
+        std::fs::remove_file(tmp_dir.join("portable.flag")).unwrap();
+        let (p4, port4) = resolve_data_dir_with(None, Some(&tmp_dir), true);
+        assert_eq!(p4, tmp_dir.join("data"));
+        assert!(port4);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

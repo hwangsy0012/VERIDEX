@@ -1,0 +1,32 @@
+[package]
+name = "veridex-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure-Rust native Windows GUI installer and uninstaller for VERIDEX"
+
+[[bin]]
+name = "veridex-setup"
+path = "src/main.rs"
+
+[dependencies]
+veridex-core.workspace = true
+eframe.workspace = true
+egui.workspace = true
+zip.workspace = true
+rfd.workspace = true
+directories.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

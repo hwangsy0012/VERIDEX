@@ -4712,7 +4712,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "veridex-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -4722,7 +4722,7 @@ dependencies = [
 
 [[package]]
 name = "veridex-pc"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "arboard",
  "chrono",
@@ -4743,8 +4743,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "veridex-setup"
+version = "1.0.1"
+dependencies = [
+ "directories",
+ "eframe",
+ "egui",
+ "rfd",
+ "tempfile",
+ "veridex-core",
+ "windows",
+ "zip",
+]
+
+[[package]]
 name = "veridex-sync"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4768,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "veridex-vision"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "image",
