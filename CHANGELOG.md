@@ -3,6 +3,14 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.8.1] - 2026-12-31
+### 추가
+- 데이터 내보내기 및 전체 백업/복원 엔진(`veridex-sync/src/export.rs`) 추가
+  - Excel 한글 깨짐 방지 UTF-8 BOM + RFC 4180 이스케이프 CSV 내보내기
+  - vCard 3.0(`.vcf`) 개별/전체 내보내기 (휴대폰·Outlook 연락처 호환)
+  - 전체 `.zip` 백업(Deflate 압축, `manifest.json` + `index.json` + 모든 명함 JSON·이미지) 및 경로 탐색 방지·무손실 병합 복원
+- 환경 설정 **테마 및 관리** 탭에 CSV/vCard/ZIP 버튼 연동, 상세 화면 액션 바에 단일 명함 `[vCard]` 버튼 추가
+
 ## [0.8.0] - 2026-12-31
 ### 추가
 - 명함 일괄 등록 및 순차 검수 모달(`veridex-pc/src/batch_modal.rs`) 추가

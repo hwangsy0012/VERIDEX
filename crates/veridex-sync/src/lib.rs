@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod error;
+pub mod export;
 pub mod folder_remote;
 pub mod gdrive;
 pub mod local_db;
@@ -12,6 +13,9 @@ pub mod sync_engine;
 
 pub use assets::{atomic_write, sha256_hex, validate_asset_filename, AssetStore};
 pub use error::{Result, SyncError};
+pub use export::{
+    export_backup_zip, export_csv, export_vcard, restore_backup_zip, BackupManifest, RestoreReport,
+};
 pub use folder_remote::LocalFolderRemoteStorage;
 pub use gdrive::{DriveFileMeta, GoogleDriveClient};
 pub use local_db::{CardSyncMeta, LocalRepository, SearchHit};

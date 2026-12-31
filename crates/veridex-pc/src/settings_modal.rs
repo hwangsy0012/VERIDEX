@@ -80,6 +80,10 @@ pub enum SettingsAction {
         folder_name: String,
     },
     DisconnectGoogleDrive,
+    ExportCsv,
+    ExportVcardAll,
+    BackupZip,
+    RestoreZip,
     ToggleTheme,
 }
 
@@ -477,6 +481,45 @@ impl SettingsModalState {
                             action = SettingsAction::ToggleTheme;
                         }
                     });
+                });
+            });
+
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(p.surface_elevated)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new("데이터 내보내기 및 백업/복원")
+                        .family(bold_family())
+                        .size(13.0)
+                        .color(p.text_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Excel 호환 UTF-8 BOM CSV, 휴대폰/Outlook용 vCard 3.0(.vcf), 전체 이미지 포함 ZIP 백업을 지원합니다.",
+                    )
+                    .size(11.0)
+                    .color(p.text_muted),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("CSV 내보내기").clicked() {
+                        action = SettingsAction::ExportCsv;
+                    }
+                    if ui.button("전체 vCard (.vcf) 내보내기").clicked() {
+                        action = SettingsAction::ExportVcardAll;
+                    }
+                    if ui.button("전체 백업 (.zip)").clicked() {
+                        action = SettingsAction::BackupZip;
+                    }
+                    if ui.button("백업 복원 (.zip)...").clicked() {
+                        action = SettingsAction::RestoreZip;
+                    }
                 });
             });
         action

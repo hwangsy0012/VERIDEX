@@ -1496,6 +1496,36 @@ impl VeridexApp {
                                                 self.form_draft =
                                                     Some(CardFormDraft::from_card(&card));
                                             }
+                                            if ui
+                                                .button("vCard")
+                                                .on_hover_text("이 명함을 .vcf 연락처 파일로 내보냅니다")
+                                                .clicked()
+                                            {
+                                                let default_name = format!(
+                                                    "{}.vcf",
+                                                    card.profile.display_name().replace(' ', "_")
+                                                );
+                                                if let Some(path) = rfd::FileDialog::new()
+                                                    .set_title("vCard 내보내기")
+                                                    .set_file_name(&default_name)
+                                                    .add_filter("vCard", &["vcf"])
+                                                    .save_file()
+                                                {
+                                                    match veridex_sync::export_vcard(
+                                                        std::slice::from_ref(&card),
+                                                        &path,
+                                                    ) {
+                                                        Ok(_) => self.toasts.push(
+                                                            ToastKind::Success,
+                                                            format!("vCard 저장 완료: {}", path.display()),
+                                                        ),
+                                                        Err(err) => self.toasts.push(
+                                                            ToastKind::Error,
+                                                            format!("vCard 저장 실패: {err}"),
+                                                        ),
+                                                    }
+                                                }
+                                            }
                                             if card.assets.original_front.is_some()
                                                 && ui
                                                     .button("영역 보정")
@@ -2144,6 +2174,86 @@ impl VeridexApp {
                 let _ = delete_secret(veridex_sync::KEY_GDRIVE_REFRESH_TOKEN);
                 self.toasts
                     .push(ToastKind::Info, "Google 계정 연결을 해제했습니다.");
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::ExportCsv => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Excel 호환 CSV 내보내기")
+                    .set_file_name("veridex_cards.csv")
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+                {
+                    match veridex_sync::export_csv(&self.cards, &path) {
+                        Ok(n) => self.toasts.push(
+                            ToastKind::Success,
+                            format!("CSV 내보내기 완료 ({n}건): {}", path.display()),
+                        ),
+                        Err(e) => self
+                            .toasts
+                            .push(ToastKind::Error, format!("CSV 내보내기 실패: {e}")),
+                    }
+                }
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::ExportVcardAll => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("전체 vCard 내보내기")
+                    .set_file_name("veridex_cards.vcf")
+                    .add_filter("vCard", &["vcf"])
+                    .save_file()
+                {
+                    match veridex_sync::export_vcard(&self.cards, &path) {
+                        Ok(n) => self.toasts.push(
+                            ToastKind::Success,
+                            format!("vCard 내보내기 완료 ({n}건): {}", path.display()),
+                        ),
+                        Err(e) => self
+                            .toasts
+                            .push(ToastKind::Error, format!("vCard 내보내기 실패: {e}")),
+                    }
+                }
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::BackupZip => {
+                let default_name = format!(
+                    "VERIDEX_backup_{}.zip",
+                    chrono::Local::now().format("%Y%m%d_%H%M")
+                );
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("VERIDEX 전체 백업 (.zip)")
+                    .set_file_name(&default_name)
+                    .add_filter("ZIP 백업", &["zip"])
+                    .save_file()
+                {
+                    match veridex_sync::export_backup_zip(&self.repo, &path) {
+                        Ok(n) => self.toasts.push(
+                            ToastKind::Success,
+                            format!("전체 백업 완료 ({n}건): {}", path.display()),
+                        ),
+                        Err(e) => self
+                            .toasts
+                            .push(ToastKind::Error, format!("백업 실패: {e}")),
+                    }
+                }
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::RestoreZip => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("VERIDEX 백업 복원 (.zip)")
+                    .add_filter("ZIP 백업", &["zip"])
+                    .pick_file()
+                {
+                    match veridex_sync::restore_backup_zip(&mut self.repo, &path) {
+                        Ok(report) => {
+                            self.textures.clear();
+                            self.reload_cards();
+                            self.toasts.push(ToastKind::Success, report.summary_ko());
+                        }
+                        Err(e) => self
+                            .toasts
+                            .push(ToastKind::Error, format!("복원 실패: {e}")),
+                    }
+                }
                 self.settings_modal = Some(modal);
             }
         }
