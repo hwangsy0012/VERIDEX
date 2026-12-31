@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.7.0] - 2026-12-31
+### Added
+- Google OAuth 2.0 Desktop Loopback PKCE authentication (`veridex-sync/src/oauth.rs`) using S256 challenge, ephemeral `tiny_http` callback server, and OS keyring refresh-token storage.
+- Google Drive REST API v3 client (`gdrive.rs`) supporting folder lookup/creation, multipart upload, media patch update, and download.
+- `LocalFolderRemoteStorage` (`folder_remote.rs`) implementing the identical `index.json` + `cards/<uuid>/` layout for Google Drive for Desktop folders and automated tests.
+
 ## [0.6.2] - 2026-12-31
 ### Added
 - Multi-condition executive filter bar in the left panel (`★ 중요메모` toggle, company selector, memo tag selector, `ColorFamily` selector, and `[초기화]` reset).

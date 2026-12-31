@@ -2,12 +2,21 @@
 
 pub mod assets;
 pub mod error;
+pub mod folder_remote;
+pub mod gdrive;
 pub mod local_db;
+pub mod oauth;
 pub mod secrets;
 
 pub use assets::{atomic_write, sha256_hex, validate_asset_filename, AssetStore};
 pub use error::{Result, SyncError};
+pub use folder_remote::LocalFolderRemoteStorage;
+pub use gdrive::{DriveFileMeta, GoogleDriveClient};
 pub use local_db::{CardSyncMeta, LocalRepository, SearchHit};
+pub use oauth::{
+    authorize_interactive, build_auth_url, generate_pkce, refresh_access_token, PkceChallenge,
+    DRIVE_SCOPE,
+};
 pub use secrets::{
     delete_secret, has_secret, load_secret, store_secret, KEY_AI_API, KEY_GDRIVE_CLIENT_ID,
     KEY_GDRIVE_CLIENT_SECRET, KEY_GDRIVE_REFRESH_TOKEN,

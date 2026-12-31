@@ -25,7 +25,7 @@ use crate::form_modal::{
 };
 use crate::memo_panel::{MemoAction, MemoPanelState};
 use crate::samples::build_sample_cards;
-use crate::settings_modal::{SettingsAction, SettingsModalState};
+use crate::settings_modal::{SettingsAction, SettingsModalState, SyncSettings};
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
 use crate::textures::{card_asset_key, encode_png, TextureCache};
 use crate::theme::{apply_executive_theme, Palette, ThemeMode};
@@ -64,6 +64,7 @@ pub struct VeridexApp {
     settings_modal: Option<SettingsModalState>,
     memo_panel: MemoPanelState,
     ai_config: AiProviderConfig,
+    sync_settings: SyncSettings,
     auto_extract_on_import: bool,
     extracting: bool,
     compare_original: bool,
@@ -116,6 +117,12 @@ impl VeridexApp {
             .flatten()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let sync_settings: SyncSettings = repo
+            .get_setting("sync_settings_json")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let auto_extract_on_import = repo
             .get_setting("auto_extract_on_import")
             .ok()
@@ -143,6 +150,7 @@ impl VeridexApp {
             settings_modal: None,
             memo_panel: MemoPanelState::default(),
             ai_config,
+            sync_settings,
             auto_extract_on_import,
             extracting: false,
             compare_original: false,
@@ -747,6 +755,8 @@ impl VeridexApp {
                                 self.ai_config.clone(),
                                 has_secret(KEY_AI_API),
                                 self.auto_extract_on_import,
+                                self.sync_settings.clone(),
+                                has_secret(veridex_sync::KEY_GDRIVE_REFRESH_TOKEN),
                             ));
                         }
                         if ui.button(self.theme_mode.label()).clicked() {
@@ -1871,6 +1881,39 @@ impl VeridexApp {
                     if auto_ext { "true" } else { "false" },
                 );
                 self.toasts.push(ToastKind::Success, "설정을 저장했습니다.");
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::SaveSyncSettings(ss) => {
+                self.sync_settings = ss.clone();
+                if let Ok(json) = serde_json::to_string(&ss) {
+                    let _ = self.repo.set_setting("sync_settings_json", &json);
+                }
+                self.toasts
+                    .push(ToastKind::Success, "동기화 설정을 저장했습니다.");
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::ConnectGoogleDrive {
+                client_id,
+                client_secret,
+                folder_name,
+            } => {
+                let _ = store_secret(veridex_sync::KEY_GDRIVE_CLIENT_ID, &client_id);
+                if !client_secret.trim().is_empty() {
+                    let _ = store_secret(veridex_sync::KEY_GDRIVE_CLIENT_SECRET, &client_secret);
+                }
+                self.sync_settings.gdrive_client_id = client_id;
+                self.sync_settings.gdrive_folder_name = folder_name;
+                self.toasts.push(
+                    ToastKind::Info,
+                    "OAuth 자격 증명을 저장했습니다. 다음 버전(v0.7.3)에서 자동 연결됩니다.",
+                );
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::DisconnectGoogleDrive => {
+                let _ = delete_secret(veridex_sync::KEY_GDRIVE_REFRESH_TOKEN);
+                self.toasts
+                    .push(ToastKind::Info, "Google 계정 연결을 해제했습니다.");
+                self.settings_modal = Some(modal);
             }
         }
     }
