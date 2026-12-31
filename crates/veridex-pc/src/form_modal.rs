@@ -281,9 +281,12 @@ pub fn render_extra_fields_editor(ui: &mut egui::Ui, fields: &mut Vec<ExtraField
 pub fn pick_image_file(title: &str) -> Option<DynamicImage> {
     let path = rfd::FileDialog::new()
         .set_title(title)
-        .add_filter("이미지 파일", &["png", "jpg", "jpeg", "webp", "bmp"])
+        .add_filter(
+            "이미지 파일",
+            &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+        )
         .pick_file()?;
-    image::open(path).ok()
+    veridex_vision::load_image_file(&path).ok()
 }
 
 #[cfg(test)]

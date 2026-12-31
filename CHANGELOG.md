@@ -3,6 +3,28 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.2.0] - 2026-12-31
+### 개선 및 추가
+- **Windows 네이티브 스캐너 이미지(TIFF 등) 호환성 확대** (`veridex-vision/src/io.rs`)
+  - 순수 Rust `image` 디코딩 실패 시 Windows Imaging Component(WIC) 폴백 디코더를 자동 호출하여, 복합기 스캔 YCbCr JPEG-in-TIFF 등 특수 TIFF 포맷을 별도 변환 없이 직접 열람·추출
+  - 멀티스레드 환경에서 WIC와 WinRT OCR(`Windows.Media.Ocr`)이 동시에 안전하게 동작하도록 `CoIncrementMTAUsage` 프로세스 MTA 앵커 적용
+  - 단일 등록·일괄 등록·드래그 앤 드롭·텍스처 캐시 전체 경로를 `load_image_file`/`load_image_bytes`로 통합하고 파일 선택 필터에 `tif`, `tiff` 추가
+- **다중 명함 스캔 시트 분할 엔진 고도화** (`veridex-vision/src/sheet.rs`)
+  - 1px 제로 패딩 기반 외곽선 검출로 스캔 가장자리에 걸친 명함 분할 지원
+  - 듀얼 스케일 Canny 엣지·그림자 마스크 및 **재귀 XY-Cut 잉크 아일랜드·화이트 거터 복구** 큐 추가
+  - 축별 단일 카드 가드, 빈 스캐너 베젤/그림자 스트립 필터, 넓은 공백 우선 절단 규칙 및 부분 크롭 확장/병합 다각형 억제 로직 추가
+- **단일 명함 자동 원근 보정 안전 가드** (`veridex-vision/src/preprocess.rs`)
+  - 이미 크롭된 명함 내부의 컬러 띠/박스를 외곽선으로 오인해 잘라내는 현상을 방지(`area >= 0.24`, 내부 엣지 포함률 `>= 80%`)
+- **이중 언어 OCR 병합·자동 회전 및 로고 검출 개선** (`veridex-vision/src/local_ocr.rs`, `assets.rs`)
+  - 2D 겹침 기반 `en-US` 보조 패스 병합으로 연락처 숫자(한자/한글 오인식 방지), 이메일, URL(`www.`, `.go.kr`, `.or.kr`, `.co.kr`, `.ac.kr`, `.re.kr`) 복구력 향상
+  - 90°/270° 회전 감지 비율 완화(`1.05`) 및 저신뢰 카드 180° 반전 재시도 추가
+  - 다중 요소 엠블럼/로고 병합(형태학적 닫기, `ΔE > 15.0`) 및 인물 사진 오탐 방지(피부톤·분산 조건 정교화)
+- **한국어·영문 명함 텍스트 파서 전면 개편** (`veridex-vision/src/parser.rs`)
+  - 공백으로 구분된 다중 연락처(`Tel`, `Fax`, `Mobile`, `CP`, `HP`) 좌→우 토큰 스캐너, OCR 오타/구두점 정규화 및 주소 뒤 연락처 접미사 분리
+  - 공공기관·연구원·대학·테크노파크·지자체 마커 대폭 확충 및 `연구원`(기관명) vs 직함 충돌 해소
+  - 슬로건/홍보 문구/깨진 OCR 잡음 필터, 복합 행(`부서/직책 성명`, `성명 부서/직책`, `직책+성명(한자)`, `기관+부서`, `직책/학위`) 분리, 주소/도메인 기반 공공기관 추론 추가
+- `releases/v1.2.0/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.1.1] - 2026-12-31
 ### 추가
 - **앞·뒷면 양면 원본 명함 이미지 저장 및 병렬 표시**

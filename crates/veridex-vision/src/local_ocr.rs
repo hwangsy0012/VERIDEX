@@ -54,7 +54,7 @@ pub fn run_local_ocr(image: &DynamicImage) -> Result<Vec<OcrLine>> {
 
     let mut lines = recognize_with_engine(&engine, &bitmap, w, h)?;
 
-    // Optional English secondary pass for sharper email/URL/domain tokens
+    // Optional English secondary pass for sharper email/URL/domain/phone tokens
     if let Ok(en_lang) = Language::CreateLanguage(&HSTRING::from("en-US")) {
         if OcrEngine::IsLanguageSupported(&en_lang).unwrap_or(false) {
             if let Ok(en_engine) = OcrEngine::TryCreateFromLanguage(&en_lang) {
@@ -152,20 +152,117 @@ fn recognize_with_engine(
 }
 
 #[cfg(windows)]
-fn merge_english_hints(ko_lines: &mut [OcrLine], en_lines: Vec<OcrLine>) {
+fn merge_english_hints(ko_lines: &mut Vec<OcrLine>, en_lines: Vec<OcrLine>) {
     for el in en_lines {
         let lower = el.text.to_lowercase();
-        let is_ascii_contact =
-            lower.contains('@') || lower.contains("www.") || lower.contains("http");
+        let en_digits = el.text.chars().filter(|c| c.is_ascii_digit()).count();
+        let has_contact_domain = lower.contains('@')
+            || lower.contains("www.")
+            || lower.contains("http")
+            || lower.contains(".go.kr")
+            || lower.contains(".or.kr")
+            || lower.contains(".co.kr")
+            || lower.contains(".re.kr")
+            || lower.contains(".ac.kr")
+            || lower.contains(".com");
+        let has_contact_label = lower.contains("tel")
+            || lower.contains("fax")
+            || lower.contains("mobile")
+            || lower.contains("c.p")
+            || lower.contains("h.p")
+            || lower.contains("e-mail")
+            || lower.contains("email")
+            || lower.contains("web");
+        let is_ascii_contact = has_contact_domain || en_digits >= 6 || has_contact_label;
         if !is_ascii_contact {
             continue;
         }
-        if let Some(target) = ko_lines.iter_mut().find(|kl| kl.rect.intersects(el.rect)) {
-            if el.text.contains('@') && !target.text.contains('@') {
+
+        // Find best matching Korean line by strong 2D overlap (not just touching corners)
+        let best_match = ko_lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, kl)| {
+                let x_ov =
+                    (kl.rect.right().min(el.rect.right()) - kl.rect.x.max(el.rect.x)).max(0.0);
+                let y_ov =
+                    (kl.rect.bottom().min(el.rect.bottom()) - kl.rect.y.max(el.rect.y)).max(0.0);
+                let min_w = kl.rect.w.min(el.rect.w).max(1e-4);
+                let min_h = kl.rect.h.min(el.rect.h).max(1e-4);
+                if y_ov >= 0.45 * min_h && x_ov >= 0.25 * min_w {
+                    Some((idx, (x_ov * y_ov)))
+                } else {
+                    None
+                }
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(idx, _)| idx);
+
+        if let Some(idx) = best_match {
+            let target = &mut ko_lines[idx];
+            // Protect Korean street address lines from being overwritten by garbled English OCR
+            if looks_like_ko_address(&target.text) {
+                continue;
+            }
+            let ko_digits = target.text.chars().filter(|c| c.is_ascii_digit()).count();
+            let ko_has_hanja = target
+                .text
+                .chars()
+                .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+            let ko_has_broken_email = target.text.contains('@') && target.text.contains(' ');
+            let en_has_email = el.text.contains('@') && !el.text.contains(' ');
+            let en_clean_ascii = el.text.chars().all(|c| c.is_ascii() || c.is_whitespace());
+            let en_has_url = has_clean_ascii_url(&el.text);
+            let ko_has_url = has_clean_ascii_url(&target.text);
+
+            let should_replace = (el.text.contains('@')
+                && (!target.text.contains('@') || (ko_has_broken_email && en_has_email)))
+                || (en_has_url && !ko_has_url)
+                || (en_digits > ko_digits && en_digits >= 6)
+                || (en_digits >= 6
+                    && en_digits == ko_digits
+                    && en_clean_ascii
+                    && (ko_has_hanja || !target.text.is_ascii()));
+            if should_replace {
                 target.text = el.text.clone();
             }
+        } else if el.text.contains('@') || lower.contains("www.") || en_digits >= 8 {
+            ko_lines.push(el);
         }
     }
+}
+
+#[cfg(windows)]
+fn has_clean_ascii_url(text: &str) -> bool {
+    text.split_whitespace().any(|tok| {
+        if !tok.is_ascii() {
+            return false;
+        }
+        let l = tok.to_lowercase();
+        if l.contains('@') {
+            return false;
+        }
+        l.contains("www.")
+            || l.contains("http://")
+            || l.contains("https://")
+            || l.contains(".go.kr")
+            || l.contains(".or.kr")
+            || l.contains(".co.kr")
+            || l.contains(".re.kr")
+            || l.contains(".ac.kr")
+            || l.contains(".com")
+    })
+}
+
+#[cfg(windows)]
+fn looks_like_ko_address(text: &str) -> bool {
+    let has_admin = text.contains('시')
+        || text.contains('군')
+        || text.contains('구')
+        || text.contains('읍')
+        || text.contains('면');
+    let has_road = text.contains('로') || text.contains('길') || text.contains('동');
+    has_admin && has_road
 }
 
 #[cfg(not(windows))]
@@ -203,8 +300,8 @@ pub fn extract_local(raw_image: &DynamicImage) -> ExtractionResult {
 
     // Sideways-scanned cards (e.g., 4x3 cards packed on A4) often come out portrait;
     // try 90° CW/CCW only if a rotated orientation yields clearly stronger horizontal text.
-    if rectified.height() as f32 > rectified.width() as f32 * 1.2 {
-        let base_score = horizontal_ocr_score(&ocr_lines);
+    let base_score = horizontal_ocr_score(&ocr_lines);
+    if rectified.height() as f32 > rectified.width() as f32 * 1.05 {
         let mut best_score = base_score;
         let mut best_img: Option<DynamicImage> = None;
         let mut best_lines: Option<Vec<OcrLine>> = None;
@@ -213,7 +310,7 @@ pub fn extract_local(raw_image: &DynamicImage) -> ExtractionResult {
             let rotated = crate::preprocess::rotate_90(&rectified, turns);
             if let Ok(lines) = run_local_ocr(&rotated) {
                 let s = horizontal_ocr_score(&lines);
-                if s > base_score * 1.25 + 4.0 && s > best_score {
+                if s > base_score * 1.20 + 3.0 && s > best_score {
                     best_score = s;
                     best_img = Some(rotated);
                     best_lines = Some(lines);
@@ -223,6 +320,15 @@ pub fn extract_local(raw_image: &DynamicImage) -> ExtractionResult {
         if let (Some(img), Some(lines)) = (best_img, best_lines) {
             rectified = img;
             ocr_lines = lines;
+        }
+    } else if base_score < 12.0 {
+        let rotated = crate::preprocess::rotate_90(&rectified, 2);
+        if let Ok(lines) = run_local_ocr(&rotated) {
+            let s = horizontal_ocr_score(&lines);
+            if s > base_score * 1.35 + 4.0 {
+                rectified = rotated;
+                ocr_lines = lines;
+            }
         }
     }
 

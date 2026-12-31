@@ -41,7 +41,7 @@ impl TextureCache {
             return Some(handle);
         }
 
-        let img = image::open(path).ok()?;
+        let img = veridex_vision::load_image_file(path).ok()?;
         let handle = upload_dynamic_image(ctx, key, &img);
         self.insert(key.to_string(), handle.clone());
         Some(handle)

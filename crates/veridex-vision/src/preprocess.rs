@@ -112,7 +112,7 @@ fn quad_from_contour(points: &[Point<i32>]) -> [Point2f; 4] {
 /// Checks whether a quad is roughly convex and has reasonable business-card proportions.
 fn is_plausible_card_quad(q: [Point2f; 4], img_area: f32) -> bool {
     let area = polygon_area(&q);
-    if area < img_area * 0.16 || area > img_area * 0.985 {
+    if area < img_area * 0.24 || area > img_area * 0.985 {
         return false;
     }
 
@@ -131,6 +131,58 @@ fn is_plausible_card_quad(q: [Point2f; 4], img_area: f32) -> bool {
     let ratio = max_w.max(max_h) / max_w.min(max_h).max(1.0);
     // Allow horizontal/vertical cards and slight perspective distortion (1.15 .. 2.75)
     (1.15..=2.75).contains(&ratio)
+}
+
+/// Ensures an inner colored band or framed box inside an already-cropped card is not mistaken
+/// for the outer card boundary by requiring at least 80% of strong image edges to lie inside.
+fn quad_contains_most_edges(
+    quad: [Point2f; 4],
+    edges: &image::GrayImage,
+    sw: u32,
+    sh: u32,
+) -> bool {
+    let cx = quad.iter().map(|p| p.x).sum::<f32>() * 0.25;
+    let cy = quad.iter().map(|p| p.y).sum::<f32>() * 0.25;
+    let expanded = quad.map(|p| {
+        let dx = p.x - cx;
+        let dy = p.y - cy;
+        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+        Point2f::new(p.x + dx / len * 8.0, p.y + dy / len * 8.0)
+    });
+
+    let mut total = 0usize;
+    let mut inside = 0usize;
+    let margin = 3u32;
+    for y in margin..sh.saturating_sub(margin) {
+        for x in margin..sw.saturating_sub(margin) {
+            if edges.get_pixel(x, y).0[0] > 0 {
+                total += 1;
+                if point_in_convex_quad(x as f32, y as f32, expanded) {
+                    inside += 1;
+                }
+            }
+        }
+    }
+    if total < 40 {
+        return true;
+    }
+    (inside as f32 / total as f32) >= 0.80
+}
+
+fn point_in_convex_quad(px: f32, py: f32, q: [Point2f; 4]) -> bool {
+    let mut pos = 0;
+    let mut neg = 0;
+    for i in 0..4 {
+        let a = q[i];
+        let b = q[(i + 1) % 4];
+        let cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+        if cross >= 0.0 {
+            pos += 1;
+        } else {
+            neg += 1;
+        }
+    }
+    pos == 4 || neg == 4
 }
 
 /// Detects the dominant business card quadrilateral inside `image`.
@@ -167,6 +219,9 @@ pub fn detect_card_quad(image: &DynamicImage) -> [Point2f; 4] {
         }
         let quad = quad_from_contour(&contour.points);
         if !is_plausible_card_quad(quad, img_area) {
+            continue;
+        }
+        if !quad_contains_most_edges(quad, &edges, sw, sh) {
             continue;
         }
         let area = polygon_area(&quad);
@@ -314,6 +369,33 @@ mod tests {
             center[0] > 230 && center[1] > 225,
             "expected ivory interior, got {center:?}"
         );
+    }
+
+    #[test]
+    fn cropped_card_with_colored_band_keeps_full_frame() {
+        let mut img = RgbaImage::from_pixel(640, 380, Rgba([250, 250, 248, 255]));
+        // Dark header/logo & text-like bars in the top half
+        for y in 40..68 {
+            for x in 40..280 {
+                img.put_pixel(x, y, Rgba([20, 40, 75, 255]));
+            }
+        }
+        for row in [105u32, 130, 155] {
+            for y in row..row + 12 {
+                for x in 40..360 {
+                    img.put_pixel(x, y, Rgba([35, 35, 40, 255]));
+                }
+            }
+        }
+        // Colored bottom sub-box covering ~40% of the card
+        for y in 210..360 {
+            for x in 20..620 {
+                img.put_pixel(x, y, Rgba([18, 86, 128, 255]));
+            }
+        }
+        let full = full_frame_quad(640, 380);
+        let detected = detect_card_quad(&DynamicImage::ImageRgba8(img));
+        assert_eq!(detected, full, "must not re-crop into colored bottom band");
     }
 
     #[test]

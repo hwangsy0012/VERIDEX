@@ -117,7 +117,7 @@ impl BatchModalState {
                 .unwrap_or_else(|| path.display().to_string());
 
             if self.auto_split_sheets || force_split {
-                if let Ok(img) = image::open(&path) {
+                if let Ok(img) = veridex_vision::load_image_file(&path) {
                     let count = self.add_sheet_image(&file_name, img);
                     added += count;
                     continue;
@@ -187,7 +187,7 @@ impl BatchModalState {
                 return Some((idx, in_mem));
             }
             if let Some(ref path) = self.items[idx].path {
-                match image::open(path) {
+                match veridex_vision::load_image_file(path) {
                     Ok(img) => {
                         self.items[idx].status = BatchItemStatus::Extracting;
                         self.extracting_index = Some(idx);
@@ -321,7 +321,10 @@ impl BatchModalState {
                     {
                         if let Some(files) = rfd::FileDialog::new()
                             .set_title("다중 명함 스캔 시트 이미지 선택 (최대 12장 자동 분할)")
-                            .add_filter("이미지", &["png", "jpg", "jpeg", "webp", "bmp"])
+                            .add_filter(
+                                "이미지",
+                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+                            )
                             .pick_files()
                         {
                             self.cancelled = false;
@@ -338,7 +341,10 @@ impl BatchModalState {
                     if ui.button("이미지 여러 장 선택...").clicked() {
                         if let Some(files) = rfd::FileDialog::new()
                             .set_title("일괄 등록할 명함 이미지 선택")
-                            .add_filter("이미지", &["png", "jpg", "jpeg", "webp", "bmp"])
+                            .add_filter(
+                                "이미지",
+                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+                            )
                             .pick_files()
                         {
                             self.cancelled = false;
@@ -792,7 +798,7 @@ fn is_supported_image(path: &Path) -> bool {
         .map(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "bmp"
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"
             )
         })
         .unwrap_or(false)

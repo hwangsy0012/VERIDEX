@@ -3,6 +3,7 @@
 pub mod ai_ocr;
 pub mod assets;
 pub mod background;
+pub mod io;
 pub mod local_ocr;
 pub mod ocr;
 pub mod parser;
@@ -20,6 +21,7 @@ pub use assets::{
     ExtractedVisualAssets, SampleArtwork,
 };
 pub use background::extract_background_texture;
+pub use io::{load_image_bytes, load_image_file};
 pub use local_ocr::{extract_local, run_local_ocr};
 pub use ocr::{
     AiProviderConfig, AiProviderKind, ExtractionMode, ExtractionResult, OcrLine, OcrWord,

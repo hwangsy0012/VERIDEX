@@ -1,6 +1,8 @@
 //! Company logo, portrait photo, and background graphic extraction + sample card artwork.
 
 use image::{imageops::FilterType, DynamicImage, GenericImageView, Luma, Rgba, RgbaImage};
+use imageproc::distance_transform::Norm;
+use imageproc::morphology::{dilate, erode};
 use imageproc::region_labelling::{connected_components, Connectivity};
 use veridex_core::parse_hex_rgb;
 
@@ -131,11 +133,14 @@ fn detect_local_graphic_candidates(
             }
             let px = small.get_pixel(x, y).0;
             let de = rgb_to_lab(px[0], px[1], px[2]).delta_e(bg_lab);
-            if de > 20.0 {
+            if de > 15.0 {
                 fg_mask.put_pixel(x, y, Luma([255u8]));
             }
         }
     }
+
+    // Small morphological close merges multi-petal/multi-element emblems into one logo region
+    let fg_mask = erode(&dilate(&fg_mask, Norm::LInf, 2), Norm::LInf, 1);
 
     let labels = connected_components(&fg_mask, Connectivity::Eight, Luma([0u8]));
     let max_label = labels.pixels().map(|p| p.0[0]).max().unwrap_or(0);
@@ -172,14 +177,14 @@ fn detect_local_graphic_candidates(
     let img_area = (sw * sh) as f32;
     let mut blobs = Vec::new();
     for st in stats.into_iter().skip(1) {
-        if st.4 < 45 {
+        if st.4 < 24 {
             continue;
         }
         let bw = st.2.saturating_sub(st.0) + 1;
         let bh = st.3.saturating_sub(st.1) + 1;
         let rect = NormRect::from_pixel_rect(st.0, st.1, bw, bh, sw, sh);
         let area_ratio = rect.area();
-        if area_ratio < 0.012 || area_ratio > 0.32 || img_area <= 0.0 {
+        if area_ratio < 0.006 || area_ratio > 0.32 || img_area <= 0.0 {
             continue;
         }
         let n = st.4 as f64;
@@ -193,14 +198,15 @@ fn detect_local_graphic_candidates(
         });
     }
 
-    // Portrait candidate: high skin ratio or large upright high-variance box on right side
+    // Portrait candidate: require realistic skin-tone ratio and natural photo variance
     let portrait = blobs
         .iter()
         .filter(|b| {
             let aspect = b.rect.w / b.rect.h.max(0.01);
-            b.area_ratio >= 0.035
-                && (0.55..=1.25).contains(&aspect)
-                && (b.skin_ratio > 0.16 || (b.variance > 38.0 && b.rect.x > 0.52))
+            b.area_ratio >= 0.045
+                && (0.60..=1.18).contains(&aspect)
+                && b.skin_ratio > 0.22
+                && b.variance > 20.0
         })
         .max_by(|a, b| {
             a.area_ratio
@@ -219,7 +225,11 @@ fn detect_local_graphic_candidates(
                 }
             }
             let aspect = b.rect.w / b.rect.h.max(0.01);
-            (0.45..=3.6).contains(&aspect) && b.area_ratio >= 0.012 && b.area_ratio <= 0.18
+            b.rect.h >= 0.035
+                && b.rect.w >= 0.03
+                && (0.38..=4.5).contains(&aspect)
+                && b.area_ratio >= 0.006
+                && b.area_ratio <= 0.18
         })
         .max_by(|a, b| {
             let score_a = brand_zone_score(a.rect) * a.area_ratio;

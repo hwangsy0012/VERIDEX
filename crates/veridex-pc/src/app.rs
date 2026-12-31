@@ -341,7 +341,7 @@ impl VeridexApp {
         let Some(original) = self
             .repo
             .asset_path(&card.id, front_name)
-            .and_then(|p| image::open(p).ok())
+            .and_then(|p| veridex_vision::load_image_file(&p).ok())
         else {
             self.toasts
                 .push(ToastKind::Warning, "원본 이미지를 불러올 수 없습니다.");
@@ -352,19 +352,19 @@ impl VeridexApp {
             .logo
             .as_deref()
             .and_then(|f| self.repo.asset_path(&card.id, f))
-            .and_then(|p| image::open(p).ok());
+            .and_then(|p| veridex_vision::load_image_file(&p).ok());
         let portrait = card
             .assets
             .portrait
             .as_deref()
             .and_then(|f| self.repo.asset_path(&card.id, f))
-            .and_then(|p| image::open(p).ok());
+            .and_then(|p| veridex_vision::load_image_file(&p).ok());
         let background = card
             .assets
             .background
             .as_deref()
             .and_then(|f| self.repo.asset_path(&card.id, f))
-            .and_then(|p| image::open(p).ok());
+            .and_then(|p| veridex_vision::load_image_file(&p).ok());
         self.crop_inspector = Some(CropInspectorState::open(
             card, original, logo, portrait, background,
         ));
@@ -822,11 +822,11 @@ impl VeridexApp {
             let img = file
                 .path
                 .as_ref()
-                .and_then(|path| image::open(path).ok())
+                .and_then(|path| veridex_vision::load_image_file(path).ok())
                 .or_else(|| {
                     file.bytes
                         .as_ref()
-                        .and_then(|b| image::load_from_memory(b).ok())
+                        .and_then(|b| veridex_vision::load_image_bytes(b).ok())
                 });
             if let Some(image) = img {
                 self.import_single_or_sheet_image(
@@ -1018,13 +1018,13 @@ impl VeridexApp {
             .original_front
             .as_deref()
             .and_then(|f| self.repo.asset_path(&card.id, f))
-            .and_then(|p| image::open(p).ok());
+            .and_then(|p| veridex_vision::load_image_file(&p).ok());
         let back = card
             .assets
             .original_back
             .as_deref()
             .and_then(|f| self.repo.asset_path(&card.id, f))
-            .and_then(|p| image::open(p).ok());
+            .and_then(|p| veridex_vision::load_image_file(&p).ok());
         if front.is_none() && back.is_none() {
             self.toasts
                 .push(ToastKind::Info, "저장된 원본 명함 이미지가 없습니다.");
