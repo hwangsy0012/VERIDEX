@@ -3,6 +3,14 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.0.2] - 2026-12-31
+### Added
+- `veridex-core` domain models (`BusinessCard`, `ContactProfile`, `CardAssets`, `VisualTheme`, `CardMemo`, `MemoFieldTag`, `CloudIndex`, `SearchFilter`, `SortOrder`) matching `card.json` Schema v1.
+- Forward-compatible JSON serialization/deserialization and `index.json` manifest structures.
+- WCAG 2.1 luminance/contrast calculator, automatic text contrast recommender, and `ColorFamily` classifier (`color.rs`).
+- Conflict-free deterministic `merge_cards` engine with lossless ID-union merging for cumulative memos and `is_important` flags (`merge.rs`).
+- Unit tests for schema roundtrip, forward compatibility, WCAG contrast, color classification, and multi-device merge.
+
 ## [0.0.1] - 2026-12-31
 ### Added
 - Isolated Rust virtual environment (`rust-toolchain.toml`, `.cargo/config.toml`, `scripts/activate-rust-env.ps1`, `scripts/cargo-env.ps1`).
