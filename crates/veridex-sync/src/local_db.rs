@@ -878,4 +878,56 @@ mod tests {
             .unwrap();
         assert_eq!(full_digits.len(), 1);
     }
+
+    #[test]
+    fn compound_filters_combine_company_tag_important_and_color_family() {
+        use veridex_core::ColorFamily;
+        let tmp = TempDir::new().unwrap();
+        let mut repo = LocalRepository::open(tmp.path()).unwrap();
+
+        let mut c1 = BusinessCard::new(ContactProfile {
+            name: "강서준".into(),
+            company: "A컨설팅".into(),
+            ..Default::default()
+        });
+        c1.visual_theme.color_family = ColorFamily::NavyBlue;
+        c1.add_memo(MemoFieldTag::Meeting, "전략 논의", true, "pc-windows");
+        repo.upsert_card(&c1, true).unwrap();
+
+        let mut c2 = BusinessCard::new(ContactProfile {
+            name: "윤하린".into(),
+            company: "B스튜디오".into(),
+            ..Default::default()
+        });
+        c2.visual_theme.color_family = ColorFamily::GoldWarm;
+        c2.add_memo(MemoFieldTag::Email, "제안서 발송", false, "pc-windows");
+        repo.upsert_card(&c2, true).unwrap();
+
+        let hits = repo
+            .search_cards(
+                &SearchFilter {
+                    query: String::new(),
+                    only_with_important_memos: true,
+                    company_filter: Some("A컨설팅".into()),
+                    memo_tag_filter: Some(MemoFieldTag::Meeting),
+                    color_family_filter: Some(ColorFamily::NavyBlue),
+                },
+                SortOrder::NameAsc,
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].card.profile.name, "강서준");
+
+        let empty = repo
+            .search_cards(
+                &SearchFilter {
+                    only_with_important_memos: true,
+                    color_family_filter: Some(ColorFamily::GoldWarm),
+                    ..Default::default()
+                },
+                SortOrder::NameAsc,
+            )
+            .unwrap();
+        assert!(empty.is_empty());
+    }
 }

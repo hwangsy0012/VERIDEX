@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use tracing::{info, warn};
 use veridex_core::{
-    app_version, BusinessCard, MemoFieldTag, SearchFilter, SortOrder, APP_NAME, APP_SUBTITLE,
-    APP_SUBTITLE_KO,
+    app_version, BusinessCard, ColorFamily, MemoFieldTag, SearchFilter, SortOrder, APP_NAME,
+    APP_SUBTITLE, APP_SUBTITLE_KO,
 };
 use veridex_sync::{
     delete_secret, has_secret, load_secret, store_secret, LocalRepository, SearchHit, KEY_AI_API,
@@ -50,8 +50,9 @@ pub struct VeridexApp {
     textures: TextureCache,
     cards: Vec<BusinessCard>,
     selected_card_id: Option<String>,
-    search_query: String,
+    search_filter: SearchFilter,
     search_hits: Vec<SearchHit>,
+    companies: Vec<String>,
     sort_order: SortOrder,
     theme_mode: ThemeMode,
     toasts: ToastQueue,
@@ -88,6 +89,7 @@ impl VeridexApp {
         async_bus.send(BackgroundCommand::Ping);
 
         let cards = repo.list_cards(SortOrder::UpdatedDesc).unwrap_or_default();
+        let companies = repo.list_companies().unwrap_or_default();
         let search_hits = cards
             .iter()
             .cloned()
@@ -127,8 +129,9 @@ impl VeridexApp {
             textures: TextureCache::default(),
             cards,
             selected_card_id,
-            search_query: String::new(),
+            search_filter: SearchFilter::default(),
             search_hits,
+            companies,
             sort_order: SortOrder::UpdatedDesc,
             theme_mode,
             toasts: ToastQueue::new(),
@@ -154,6 +157,7 @@ impl VeridexApp {
         match self.repo.list_cards(self.sort_order) {
             Ok(list) => {
                 self.cards = list;
+                self.companies = self.repo.list_companies().unwrap_or_default();
                 self.refresh_search();
                 if let Some(sel) = &self.selected_card_id {
                     if !self.cards.iter().any(|c| &c.id == sel) {
@@ -174,11 +178,7 @@ impl VeridexApp {
     }
 
     fn refresh_search(&mut self) {
-        let filter = SearchFilter {
-            query: self.search_query.clone(),
-            ..Default::default()
-        };
-        if let Ok(hits) = self.repo.search_cards(&filter, self.sort_order) {
+        if let Ok(hits) = self.repo.search_cards(&self.search_filter, self.sort_order) {
             self.search_hits = hits;
         }
     }
@@ -796,17 +796,132 @@ impl VeridexApp {
                     .stroke(Stroke::new(1.0_f32, p.border)),
             )
             .show(ctx, |ui| {
-                if ui
+                let mut filter_changed = ui
                     .add(
-                        egui::TextEdit::singleline(&mut self.search_query)
+                        egui::TextEdit::singleline(&mut self.search_filter.query)
                             .hint_text("이름, 회사, 초성, 번호, 메모 검색...")
                             .desired_width(ui.available_width() - 4.0),
                     )
-                    .changed()
-                {
+                    .changed();
+                ui.add_space(5.0);
+
+                // Multi-condition executive filter chips
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .toggle_value(
+                            &mut self.search_filter.only_with_important_memos,
+                            "★ 중요메모",
+                        )
+                        .changed()
+                    {
+                        filter_changed = true;
+                    }
+                    let comp_label = self
+                        .search_filter
+                        .company_filter
+                        .as_deref()
+                        .unwrap_or("전체 회사");
+                    egui::ComboBox::from_id_salt("filter_company_combo")
+                        .selected_text(comp_label)
+                        .width(96.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_value(
+                                    &mut self.search_filter.company_filter,
+                                    None,
+                                    "전체 회사",
+                                )
+                                .changed()
+                            {
+                                filter_changed = true;
+                            }
+                            for comp in &self.companies {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.search_filter.company_filter,
+                                        Some(comp.clone()),
+                                        comp,
+                                    )
+                                    .changed()
+                                {
+                                    filter_changed = true;
+                                }
+                            }
+                        });
+                    let tag_label = self
+                        .search_filter
+                        .memo_tag_filter
+                        .as_ref()
+                        .map(|t| t.label_ko())
+                        .unwrap_or("태그");
+                    egui::ComboBox::from_id_salt("filter_tag_combo")
+                        .selected_text(tag_label)
+                        .width(72.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_value(
+                                    &mut self.search_filter.memo_tag_filter,
+                                    None,
+                                    "전체 태그",
+                                )
+                                .changed()
+                            {
+                                filter_changed = true;
+                            }
+                            for tag in MemoFieldTag::presets() {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.search_filter.memo_tag_filter,
+                                        Some(tag.clone()),
+                                        tag.label_ko(),
+                                    )
+                                    .changed()
+                                {
+                                    filter_changed = true;
+                                }
+                            }
+                        });
+                    let color_label = self
+                        .search_filter
+                        .color_family_filter
+                        .map(|c| c.label_ko())
+                        .unwrap_or("색상");
+                    egui::ComboBox::from_id_salt("filter_color_combo")
+                        .selected_text(color_label)
+                        .width(78.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_value(
+                                    &mut self.search_filter.color_family_filter,
+                                    None,
+                                    "전체 색상",
+                                )
+                                .changed()
+                            {
+                                filter_changed = true;
+                            }
+                            for cf in ColorFamily::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.search_filter.color_family_filter,
+                                        Some(cf),
+                                        cf.label_ko(),
+                                    )
+                                    .changed()
+                                {
+                                    filter_changed = true;
+                                }
+                            }
+                        });
+                    if !self.search_filter.is_default() && ui.small_button("초기화").clicked() {
+                        self.search_filter = SearchFilter::default();
+                        filter_changed = true;
+                    }
+                });
+                if filter_changed {
                     self.refresh_search();
                 }
-                ui.add_space(6.0);
+                ui.add_space(5.0);
 
                 ui.horizontal(|ui| {
                     let count = self.search_hits.len();

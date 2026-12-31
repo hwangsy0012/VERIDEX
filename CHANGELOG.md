@@ -3,6 +3,11 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.6.2] - 2026-12-31
+### Added
+- Multi-condition executive filter bar in the left panel (`★ 중요메모` toggle, company selector, memo tag selector, `ColorFamily` selector, and `[초기화]` reset).
+- Unit test verifying compound SQL filter combinations.
+
 ## [0.6.1] - 2026-12-31
 ### Added
 - Korean Unicode Choseong search module (`veridex-core/src/search.rs`) decomposing `가..힣` to `ㄱ..ㅎ` and normalizing phone digits.
