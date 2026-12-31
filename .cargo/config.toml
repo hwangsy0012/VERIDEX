@@ -1,0 +1,6 @@
+[build]
+target-dir = ".rust-env/target"
+
+[alias]
+veridex = "run -p veridex-pc"
+check-all = "clippy --workspace --all-targets -- -D warnings"

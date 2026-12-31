@@ -1,0 +1,15 @@
+[package]
+name = "veridex-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Core domain models, schema v1, color contrast, search normalization, and conflict-free merge logic for VERIDEX"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
