@@ -17,6 +17,7 @@ use crate::samples::build_sample_cards;
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
 use crate::textures::{card_asset_key, encode_png, TextureCache};
 use crate::theme::{apply_executive_theme, Palette, ThemeMode};
+use crate::viewer_modal::{OriginalViewerState, ViewerAction};
 
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("VERIDEX_DATA_DIR") {
@@ -50,6 +51,7 @@ pub struct VeridexApp {
     sync_status: SyncStatus,
     form_draft: Option<CardFormDraft>,
     delete_confirm_id: Option<String>,
+    viewer: Option<OriginalViewerState>,
     started_at: Instant,
     auto_exit_after: Option<Duration>,
     frames_rendered: u64,
@@ -96,6 +98,7 @@ impl VeridexApp {
             sync_status: SyncStatus::LocalOnly { dirty_count },
             form_draft: None,
             delete_confirm_id: None,
+            viewer: None,
             started_at: Instant::now(),
             auto_exit_after,
             frames_rendered: 0,
@@ -243,6 +246,144 @@ impl VeridexApp {
                         .any(|m| !m.is_deleted && m.content.to_lowercase().contains(&q))
             })
             .collect()
+    }
+
+    fn handle_file_drop_and_paste(&mut self, ctx: &egui::Context, p: Palette) {
+        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        if hovering {
+            egui::Area::new(egui::Id::new("drop_overlay"))
+                .fixed_pos(egui::pos2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    let rect = ctx.screen_rect();
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::ZERO,
+                        Color32::from_rgba_unmultiplied(24, 44, 78, 165),
+                    );
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "명함 이미지를 놓아 새 명함 등록 시작",
+                        egui::FontId::new(24.0, extrabold_family()),
+                        Color32::WHITE,
+                    );
+                });
+        }
+
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if let Some(file) = dropped.into_iter().next() {
+            let img = file
+                .path
+                .as_ref()
+                .and_then(|path| image::open(path).ok())
+                .or_else(|| {
+                    file.bytes
+                        .as_ref()
+                        .and_then(|b| image::load_from_memory(b).ok())
+                });
+            if let Some(image) = img {
+                self.open_draft_with_image(image, "드롭된 명함 이미지를 불러왔습니다.");
+            } else {
+                self.toasts
+                    .push(ToastKind::Warning, "지원하지 않는 이미지 파일 형식입니다.");
+            }
+        }
+
+        // Ctrl+V clipboard image paste (only when no text input is actively focused)
+        let wants_kb = ctx.wants_keyboard_input();
+        let paste_pressed =
+            !wants_kb && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::V));
+        if paste_pressed {
+            if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                if let Ok(img_data) = clipboard.get_image() {
+                    if let Some(rgba) = image::RgbaImage::from_raw(
+                        img_data.width as u32,
+                        img_data.height as u32,
+                        img_data.bytes.into_owned(),
+                    ) {
+                        self.open_draft_with_image(
+                            image::DynamicImage::ImageRgba8(rgba),
+                            "클립보드 명함 이미지를 붙여넣었습니다.",
+                        );
+                    }
+                }
+            }
+        }
+        let _ = p;
+    }
+
+    fn open_draft_with_image(&mut self, img: image::DynamicImage, notice: &str) {
+        self.textures.remove("draft::front");
+        let mut draft = self.form_draft.take().unwrap_or_default();
+        draft.front_image = Some(img);
+        self.form_draft = Some(draft);
+        self.toasts.push(ToastKind::Success, notice);
+    }
+
+    fn open_original_viewer(&mut self, card: &BusinessCard) {
+        let front = card
+            .assets
+            .original_front
+            .as_deref()
+            .and_then(|f| self.repo.asset_path(&card.id, f))
+            .and_then(|p| image::open(p).ok());
+        let back = card
+            .assets
+            .original_back
+            .as_deref()
+            .and_then(|f| self.repo.asset_path(&card.id, f))
+            .and_then(|p| image::open(p).ok());
+        if front.is_none() && back.is_none() {
+            self.toasts
+                .push(ToastKind::Info, "저장된 원본 명함 이미지가 없습니다.");
+            return;
+        }
+        self.textures.remove("viewer::front");
+        self.textures.remove("viewer::back");
+        self.viewer = Some(OriginalViewerState::open(
+            card.id.clone(),
+            card.profile.display_name().to_string(),
+            front,
+            back,
+        ));
+    }
+
+    fn render_viewer_modal(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(mut viewer) = self.viewer.take() else {
+            return;
+        };
+        match viewer.render(ctx, &mut self.textures, p) {
+            ViewerAction::None => {
+                self.viewer = Some(viewer);
+            }
+            ViewerAction::Close => {}
+            ViewerAction::SaveRotated {
+                card_id,
+                front,
+                back,
+            } => {
+                if let Some(f) = front {
+                    if let Some(bytes) = encode_png(&f) {
+                        let _ = self.repo.save_asset(&card_id, "original.png", &bytes);
+                    }
+                }
+                if let Some(b) = back {
+                    if let Some(bytes) = encode_png(&b) {
+                        let _ = self.repo.save_asset(&card_id, "original_back.png", &bytes);
+                    }
+                }
+                if let Ok(Some(mut card)) = self.repo.get_card(&card_id) {
+                    card.touch("pc-windows");
+                    let _ = self.repo.upsert_card(&card, true);
+                }
+                self.textures.invalidate_card(&card_id);
+                self.textures.remove("viewer::front");
+                self.textures.remove("viewer::back");
+                self.reload_cards();
+                self.toasts
+                    .push(ToastKind::Success, "회전된 원본 이미지를 저장했습니다.");
+            }
+        }
     }
 
     fn render_top_bar(&mut self, ctx: &egui::Context, p: Palette) {
@@ -672,6 +813,17 @@ impl VeridexApp {
                                                 self.form_draft =
                                                     Some(CardFormDraft::from_card(&card));
                                             }
+                                            if (card.assets.original_front.is_some()
+                                                || card.assets.original_back.is_some())
+                                                && ui
+                                                    .button("원본보기")
+                                                    .on_hover_text(
+                                                        "앞·뒷면 원본 이미지를 확대/회전하여 봅니다",
+                                                    )
+                                                    .clicked()
+                                            {
+                                                self.open_original_viewer(&card);
+                                            }
                                         },
                                     );
                                 });
@@ -1082,7 +1234,9 @@ impl eframe::App for VeridexApp {
         self.render_left_panel(ctx, p);
         self.render_detail_panel(ctx, p);
         self.render_form_modal(ctx, p);
+        self.render_viewer_modal(ctx, p);
         self.render_delete_confirm(ctx, p);
+        self.handle_file_drop_and_paste(ctx, p);
         self.render_toasts(ctx, p);
     }
 }

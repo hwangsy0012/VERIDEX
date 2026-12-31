@@ -8,6 +8,7 @@ mod samples;
 mod state;
 mod textures;
 mod theme;
+mod viewer_modal;
 
 use std::time::Duration;
 
