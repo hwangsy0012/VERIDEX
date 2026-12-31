@@ -3,6 +3,13 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.2.0] - 2026-12-31
+### Added
+- `veridex-vision` geometry types (`Point2f`, `NormRect`, `VisionError`) (`types.rs`).
+- Automatic business card boundary detection (`detect_card_quad`) using Gaussian blur, Canny edge detection, dilation, outer contour extraction, and aspect-ratio plausibility checks (`preprocess.rs`).
+- 3x3 projective perspective warping (`rectify_perspective`) and 90-degree rotation helpers.
+- Synthetic tilted-card unit tests proving accurate corner recovery and rectification.
+
 ## [0.1.2] - 2026-12-31
 ### Added
 - Dynamic add/remove rows for phones, mobiles, faxes, emails, addresses, websites, and custom `extra_fields` (LinkedIn/SNS) in registration and edit forms.

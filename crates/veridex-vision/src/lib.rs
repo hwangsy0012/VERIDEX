@@ -1,7 +1,12 @@
 //! VERIDEX vision and dual-mode OCR library.
-//!
-//! Provides card rectification, CIELAB dominant palette analysis,
-//! logo/portrait/background extraction, and local/AI OCR pipelines.
+
+pub mod preprocess;
+pub mod types;
+
+pub use preprocess::{
+    auto_rectify, detect_card_quad, full_frame_quad, order_quad, rectify_perspective, rotate_90,
+};
+pub use types::{NormRect, Point2f, Result, VisionError};
 
 pub fn engine_name() -> &'static str {
     "veridex-vision"
