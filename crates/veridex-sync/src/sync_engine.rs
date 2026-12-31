@@ -109,10 +109,13 @@ pub async fn sync_with_remote(
             (None, Some(remote_entry)) => {
                 match remote.download_card_and_assets(repo, &card_id).await {
                     Ok(downloaded) => {
-                        let hash = repo
-                            .get_sync_meta(&card_id)?
-                            .map(|m| m.content_hash)
-                            .unwrap_or_else(|| remote_entry.content_hash.clone());
+                        let hash = if !remote_entry.content_hash.is_empty() {
+                            remote_entry.content_hash.clone()
+                        } else {
+                            repo.get_sync_meta(&card_id)?
+                                .map(|m| m.content_hash)
+                                .unwrap_or_default()
+                        };
                         repo.mark_synced(&card_id, downloaded.revision, &hash)?;
                         report.pulled += 1;
                     }
@@ -163,10 +166,13 @@ pub async fn sync_with_remote(
 
                 if !local_dirty && remote_changed {
                     let downloaded = remote.download_card_and_assets(repo, &card_id).await?;
-                    let new_hash = repo
-                        .get_sync_meta(&card_id)?
-                        .map(|m| m.content_hash)
-                        .unwrap_or_else(|| remote_entry.content_hash.clone());
+                    let new_hash = if !remote_entry.content_hash.is_empty() {
+                        remote_entry.content_hash.clone()
+                    } else {
+                        repo.get_sync_meta(&card_id)?
+                            .map(|m| m.content_hash)
+                            .unwrap_or_default()
+                    };
                     repo.mark_synced(&card_id, downloaded.revision, &new_hash)?;
                     report.pulled += 1;
                     continue;

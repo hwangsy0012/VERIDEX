@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.9.1] - 2026-12-31
+### 검증
+- 모바일(iOS/Android) 크로스플랫폼 호환성 통합 테스트(`veridex-sync/tests/mobile_cross_platform.rs`) 추가
+  - 미지(future) 필드가 포함된 `card.json` v1 및 4종 PNG 에셋(원본/로고/사진/배경) SHA-256 무결성 검증
+  - PC ↔ 모바일 동시 수정·중요 메모 체크·메모 추가·수렴 후 `index.json` 스키마 v1 유효성 검증
+
 ## [0.9.0] - 2026-12-31
 ### 개선
 - 대용량(1,000+건) 명함 목록 가상화(`ScrollArea::show_rows`) 적용: 뷰포트에 보이는 행만 텍스처 로딩 및 렌더링
