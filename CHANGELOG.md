@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.2.2] - 2026-12-31
+### Added
+- Pure-Rust inward-marching diffusion mask-inpainting background extractor (`background.rs`) generating clean `background.png` textures preserving stripes, gradients, and motifs.
+- Automatic company logo (`logo.png`) and portrait (`portrait.png`) extractor (`assets.rs`) supporting explicit AI/manual bounding boxes and local connected-component heuristics with ΔE background-to-alpha transparency cutout.
+- Procedural executive sample card artwork generator (`generate_sample_artwork`) producing realistic logo, pattern background, portrait, and composite card previews.
+
 ## [0.2.1] - 2026-12-31
 ### Added
 - Pure-Rust CIELAB (D65) color space conversion and ΔE76 perceptual distance (`veridex-vision/src/theme.rs`).

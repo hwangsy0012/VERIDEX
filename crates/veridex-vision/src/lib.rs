@@ -1,9 +1,16 @@
 //! VERIDEX vision and dual-mode OCR library.
 
+pub mod assets;
+pub mod background;
 pub mod preprocess;
 pub mod theme;
 pub mod types;
 
+pub use assets::{
+    crop_norm_rect, detect_and_extract_assets, generate_sample_artwork, make_transparent_logo,
+    ExtractedVisualAssets, SampleArtwork,
+};
+pub use background::extract_background_texture;
 pub use preprocess::{
     auto_rectify, detect_card_quad, full_frame_quad, order_quad, rectify_perspective, rotate_90,
 };
