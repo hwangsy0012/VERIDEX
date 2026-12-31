@@ -5,15 +5,16 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use tracing::{info, warn};
-use veridex_core::{
-    app_version, parse_hex_rgb, BusinessCard, SortOrder, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO,
-};
+use veridex_core::{app_version, BusinessCard, SortOrder, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO};
 use veridex_sync::{
     delete_secret, has_secret, load_secret, store_secret, LocalRepository, KEY_AI_API,
 };
 use veridex_vision::AiProviderConfig;
 
 use crate::async_bus::{AsyncBus, BackgroundCommand, BackgroundEvent};
+use crate::card_visual::{
+    hex_to_color32, render_dual_company_inline, render_executive_card_header,
+};
 use crate::crop_editor::{CropInspectorAction, CropInspectorState};
 use crate::fonts::{bold_family, configure_korean_fonts, extrabold_family};
 use crate::form_modal::{
@@ -37,12 +38,6 @@ pub fn resolve_data_dir() -> PathBuf {
         return proj.data_local_dir().to_path_buf();
     }
     PathBuf::from("local_data")
-}
-
-fn hex_to_color32(hex: &str, fallback: Color32) -> Color32 {
-    parse_hex_rgb(hex)
-        .map(|(r, g, b)| Color32::from_rgb(r, g, b))
-        .unwrap_or(fallback)
 }
 
 pub struct VeridexApp {
@@ -891,49 +886,19 @@ impl VeridexApp {
                                         bar_color,
                                     );
 
-                                    ui.horizontal(|ui| {
-                                        if let Some(logo_file) = card.assets.logo.as_deref() {
-                                            if let Some(path) =
-                                                self.repo.asset_path(&card.id, logo_file)
-                                            {
-                                                let key = card_asset_key(&card.id, logo_file);
-                                                if let Some(tex) =
-                                                    self.textures.get_or_load_path(ctx, &key, &path)
-                                                {
-                                                    ui.add(
-                                                        egui::Image::new(&tex)
-                                                            .max_size(Vec2::new(22.0, 22.0))
-                                                            .corner_radius(CornerRadius::same(3)),
-                                                    );
-                                                }
-                                            }
-                                        } else {
-                                            egui::Frame::new()
-                                                .fill(bar_color)
-                                                .corner_radius(CornerRadius::same(5))
-                                                .inner_margin(Margin::symmetric(5, 3))
-                                                .show(ui, |ui| {
-                                                    let txt = hex_to_color32(
-                                                        &card.visual_theme.recommended_text_color,
-                                                        Color32::WHITE,
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(
-                                                            card.profile.company_initials(),
-                                                        )
-                                                        .family(bold_family())
-                                                        .size(10.0)
-                                                        .color(txt),
-                                                    );
-                                                });
-                                        }
-                                        ui.label(
-                                            RichText::new(card.profile.display_company())
-                                                .family(bold_family())
-                                                .size(12.0)
-                                                .color(p.text_secondary),
-                                        );
+                                    let logo_tex = card.assets.logo.as_deref().and_then(|f| {
+                                        let path = self.repo.asset_path(&card.id, f)?;
+                                        let key = card_asset_key(&card.id, f);
+                                        self.textures.get_or_load_path(ctx, &key, &path)
                                     });
+                                    render_dual_company_inline(
+                                        ui,
+                                        &card,
+                                        logo_tex.as_ref(),
+                                        22.0,
+                                        12.0,
+                                        p.text_secondary,
+                                    );
                                     ui.add_space(3.0);
                                     ui.horizontal(|ui| {
                                         ui.label(
@@ -1026,78 +991,24 @@ impl VeridexApp {
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let primary =
-                            hex_to_color32(&card.visual_theme.primary_color, p.accent_navy);
-                        let on_primary = hex_to_color32(
-                            &card.visual_theme.recommended_text_color,
-                            Color32::WHITE,
-                        );
-                        let accent = hex_to_color32(&card.visual_theme.accent_color, p.accent_gold);
+                        let logo_tex = card.assets.logo.as_deref().and_then(|f| {
+                            let path = self.repo.asset_path(&card.id, f)?;
+                            let key = card_asset_key(&card.id, f);
+                            self.textures.get_or_load_path(ctx, &key, &path)
+                        });
+                        let portrait_tex = card.assets.portrait.as_deref().and_then(|f| {
+                            let path = self.repo.asset_path(&card.id, f)?;
+                            let key = card_asset_key(&card.id, f);
+                            self.textures.get_or_load_path(ctx, &key, &path)
+                        });
 
-                        // Executive Card Preview Header
-                        egui::Frame::new()
-                            .fill(primary)
-                            .stroke(Stroke::new(1.5_f32, accent))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::same(24))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    egui::Frame::new()
-                                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 34))
-                                        .stroke(Stroke::new(1.0_f32, accent))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(10, 8))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(card.profile.company_initials())
-                                                    .family(extrabold_family())
-                                                    .size(16.0)
-                                                    .color(on_primary),
-                                            );
-                                        });
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(card.profile.display_company())
-                                                .family(extrabold_family())
-                                                .size(18.0)
-                                                .color(on_primary),
-                                        );
-                                        if !card.profile.company_sub.is_empty() {
-                                            ui.label(
-                                                RichText::new(&card.profile.company_sub)
-                                                    .size(11.5)
-                                                    .color(on_primary.linear_multiply(0.8)),
-                                            );
-                                        }
-                                    });
-                                });
-                                ui.add_space(16.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(card.profile.display_name())
-                                            .family(extrabold_family())
-                                            .size(26.0)
-                                            .color(on_primary),
-                                    );
-                                    if !card.profile.name_sub.is_empty() {
-                                        ui.label(
-                                            RichText::new(&card.profile.name_sub)
-                                                .size(14.0)
-                                                .color(on_primary.linear_multiply(0.82)),
-                                        );
-                                    }
-                                });
-                                let role = card.profile.role_summary();
-                                if !role.is_empty() {
-                                    ui.label(
-                                        RichText::new(role)
-                                            .family(bold_family())
-                                            .size(13.5)
-                                            .color(accent),
-                                    );
-                                }
-                            });
+                        render_executive_card_header(
+                            ui,
+                            &card,
+                            logo_tex.as_ref(),
+                            portrait_tex.as_ref(),
+                            p,
+                        );
 
                         ui.add_space(16.0);
 
@@ -1214,15 +1125,41 @@ impl VeridexApp {
                                         });
                                     };
 
-                                render_action_row(
-                                    ui,
-                                    "회사명",
-                                    card.profile.display_company(),
-                                    false,
-                                    false,
-                                    &mut copy_req,
-                                    &mut open_req,
-                                );
+                                // Mandatory dual company row: [Logo Image] + [Company Text]
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [88.0, 20.0],
+                                        egui::Label::new(
+                                            RichText::new("회사명")
+                                                .family(bold_family())
+                                                .size(12.5)
+                                                .color(p.text_muted),
+                                        ),
+                                    );
+                                    render_dual_company_inline(
+                                        ui,
+                                        &card,
+                                        logo_tex.as_ref(),
+                                        20.0,
+                                        13.0,
+                                        p.text_primary,
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .small_button("복사")
+                                                .on_hover_text("회사명 복사")
+                                                .clicked()
+                                            {
+                                                copy_req = Some((
+                                                    "회사명".to_string(),
+                                                    card.profile.display_company().to_string(),
+                                                ));
+                                            }
+                                        },
+                                    );
+                                });
                                 let role = card.profile.role_summary();
                                 if !role.is_empty() {
                                     render_action_row(

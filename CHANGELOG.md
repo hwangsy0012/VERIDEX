@@ -3,6 +3,11 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.4.0] - 2026-12-31
+### Added
+- Dedicated executive card visual header module (`card_visual.rs`) enforcing dual **`[Logo Image] + [Company Text]`** output across the visual card header, profile detail row, and master list items.
+- Framed extracted portrait photo rendering on the right side of the executive card header.
+
 ## [0.3.3] - 2026-12-31
 ### Added
 - OS Credential Manager secret vault wrapper (`veridex-sync/src/secrets.rs` via `keyring`) for secure AI API key & OAuth token storage.
