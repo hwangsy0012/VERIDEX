@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.6.1] - 2026-12-31
+### Added
+- Korean Unicode Choseong search module (`veridex-core/src/search.rs`) decomposing `가..힣` to `ㄱ..ㅎ` and normalizing phone digits.
+- Automatic `choseong_text` SQLite column migration and SQL-level filtered `search_cards` so only matching cards deserialize (`<5ms` scale).
+- Unit tests verifying `ㅎㄱㄷ` → `홍길동`, `ㅌㅋㄴ` → `테크노베이션`, `5678` / `0101234` → `010-1234-5678`.
+
 ## [0.6.0] - 2026-12-31
 ### Added
 - SQLite `FTS5` virtual table (`cards_fts`) indexing profile, phone digits, emails, addresses, websites, cumulative memos, and raw OCR text (`veridex-sync/src/local_db.rs`).

@@ -6,6 +6,7 @@
 pub mod color;
 pub mod merge;
 pub mod model;
+pub mod search;
 
 pub use color::{
     classify_color_family, classify_hex_family, contrast_ratio, format_hex_rgb, is_dark_hex,
@@ -16,6 +17,10 @@ pub use model::{
     new_memo_id, new_uuid, BackgroundType, BusinessCard, CardAssets, CardMemo, CloudIndex,
     ContactProfile, CropRegions, ExtraField, IndexEntry, MemoFieldTag, NormBbox, SearchFilter,
     SortOrder, VisualTheme,
+};
+pub use search::{
+    card_choseong_blob, card_phone_digits_blob, extract_choseong, is_choseong_jamo,
+    is_choseong_query, normalize_phone_digits,
 };
 
 pub const APP_NAME: &str = "VERIDEX";
