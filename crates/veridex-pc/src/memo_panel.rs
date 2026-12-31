@@ -11,6 +11,7 @@ pub struct MemoPanelState {
     pub draft_tag: MemoFieldTag,
     pub draft_content: String,
     pub draft_important: bool,
+    pub request_input_focus: bool,
     pub editing_memo_id: Option<String>,
     pub edit_tag: MemoFieldTag,
     pub edit_content: String,
@@ -44,6 +45,12 @@ pub enum MemoAction {
 }
 
 impl MemoPanelState {
+    /// Pre-selects a contact field tag and focuses the memo composer on the next frame.
+    pub fn focus_with_tag(&mut self, tag: MemoFieldTag) {
+        self.draft_tag = tag;
+        self.request_input_focus = true;
+    }
+
     pub fn render(&mut self, ui: &mut egui::Ui, card: &BusinessCard, p: Palette) -> MemoAction {
         let mut action = MemoAction::None;
 
@@ -106,11 +113,16 @@ impl MemoPanelState {
                         p.border_subtle
                     };
 
-                    egui::Frame::new()
+                    let memo_frame = egui::Frame::new()
                         .fill(bg)
                         .stroke(Stroke::new(1.0_f32, stroke))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 8))
+                        .inner_margin(Margin {
+                            left: if memo.is_important { 14 } else { 10 },
+                            right: 10,
+                            top: 8,
+                            bottom: 8,
+                        })
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             if is_editing {
@@ -219,6 +231,24 @@ impl MemoPanelState {
                                 });
                             }
                         });
+                    // Paint crisp executive amber left accent bar on important memos
+                    if memo.is_important {
+                        let r = memo_frame.response.rect;
+                        let bar = egui::Rect::from_min_max(
+                            egui::pos2(r.left() + 1.0, r.top() + 2.0),
+                            egui::pos2(r.left() + 6.0, r.bottom() - 2.0),
+                        );
+                        ui.painter().rect_filled(
+                            bar,
+                            CornerRadius {
+                                nw: 5,
+                                sw: 5,
+                                ne: 0,
+                                se: 0,
+                            },
+                            p.important_border,
+                        );
+                    }
                     ui.add_space(5.0);
                 }
 
@@ -246,6 +276,11 @@ impl MemoPanelState {
                             .hint_text("새 메모 입력... (Enter로 즉시 추가)")
                             .desired_width((ui.available_width() - 80.0).max(160.0)),
                     );
+                    if self.request_input_focus {
+                        input_resp.request_focus();
+                        input_resp.scroll_to_me(Some(egui::Align::Center));
+                        self.request_input_focus = false;
+                    }
                     let enter_submit =
                         input_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let add_clicked = ui

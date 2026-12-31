@@ -3,6 +3,11 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.5.1] - 2026-12-31
+### Added
+- Warm executive amber left accent bar along checked important memos (`[✓]`) rendered with genuine Bold Korean TTF glyphs.
+- Compact `[+메모]` quick-tag button next to every structured profile field (`회사명`, `부서/직책`, `휴대폰`, `유선전화`, `팩스`, `이메일`, `주소`, `웹사이트`) auto-selecting the matching tag and focusing/scrolling straight to the memo composer.
+
 ## [0.5.0] - 2026-12-31
 ### Added
 - Dedicated cumulative memo panel (`memo_panel.rs`) rendered seamlessly directly below the contact profile section.

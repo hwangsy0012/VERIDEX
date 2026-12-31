@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use tracing::{info, warn};
-use veridex_core::{app_version, BusinessCard, SortOrder, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO};
+use veridex_core::{
+    app_version, BusinessCard, MemoFieldTag, SortOrder, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO,
+};
 use veridex_sync::{
     delete_secret, has_secret, load_secret, store_secret, LocalRepository, KEY_AI_API,
 };
@@ -1163,15 +1165,18 @@ impl VeridexApp {
 
                                 let mut copy_req: Option<(String, String)> = None;
                                 let mut open_req: Option<String> = None;
+                                let mut memo_tag_req: Option<MemoFieldTag> = None;
 
                                 let render_action_row =
                                     |ui: &mut egui::Ui,
                                      label: &str,
                                      val: &str,
+                                     memo_tag: MemoFieldTag,
                                      can_open: bool,
                                      is_email: bool,
                                      copy_req: &mut Option<(String, String)>,
-                                     open_req: &mut Option<String>| {
+                                     open_req: &mut Option<String>,
+                                     memo_tag_req: &mut Option<MemoFieldTag>| {
                                         ui.horizontal(|ui| {
                                             ui.add_sized(
                                                 [88.0, 20.0],
@@ -1190,6 +1195,16 @@ impl VeridexApp {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
+                                                    if ui
+                                                        .small_button("+메모")
+                                                        .on_hover_text(format!(
+                                                            "[{}] 태그로 하단 메모 작성",
+                                                            memo_tag.label_ko()
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        *memo_tag_req = Some(memo_tag);
+                                                    }
                                                     if ui
                                                         .small_button("복사")
                                                         .on_hover_text("클립보드에 복사")
@@ -1241,6 +1256,13 @@ impl VeridexApp {
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             if ui
+                                                .small_button("+메모")
+                                                .on_hover_text("[회사] 태그로 하단 메모 작성")
+                                                .clicked()
+                                            {
+                                                memo_tag_req = Some(MemoFieldTag::Company);
+                                            }
+                                            if ui
                                                 .small_button("복사")
                                                 .on_hover_text("회사명 복사")
                                                 .clicked()
@@ -1259,10 +1281,12 @@ impl VeridexApp {
                                         ui,
                                         "부서/직책",
                                         &role,
+                                        MemoFieldTag::DepartmentTitle,
                                         false,
                                         false,
                                         &mut copy_req,
                                         &mut open_req,
+                                        &mut memo_tag_req,
                                     );
                                 }
                                 for m in &card.profile.mobiles {
@@ -1270,10 +1294,12 @@ impl VeridexApp {
                                         ui,
                                         "휴대폰",
                                         m,
+                                        MemoFieldTag::Phone,
                                         false,
                                         false,
                                         &mut copy_req,
                                         &mut open_req,
+                                        &mut memo_tag_req,
                                     );
                                 }
                                 for ph in &card.profile.phones {
@@ -1281,10 +1307,12 @@ impl VeridexApp {
                                         ui,
                                         "유선전화",
                                         ph,
+                                        MemoFieldTag::Phone,
                                         false,
                                         false,
                                         &mut copy_req,
                                         &mut open_req,
+                                        &mut memo_tag_req,
                                     );
                                 }
                                 for fx in &card.profile.faxes {
@@ -1292,10 +1320,12 @@ impl VeridexApp {
                                         ui,
                                         "팩스",
                                         fx,
+                                        MemoFieldTag::Phone,
                                         false,
                                         false,
                                         &mut copy_req,
                                         &mut open_req,
+                                        &mut memo_tag_req,
                                     );
                                 }
                                 for em in &card.profile.emails {
@@ -1303,10 +1333,12 @@ impl VeridexApp {
                                         ui,
                                         "이메일",
                                         em,
+                                        MemoFieldTag::Email,
                                         true,
                                         true,
                                         &mut copy_req,
                                         &mut open_req,
+                                        &mut memo_tag_req,
                                     );
                                 }
                                 for addr in &card.profile.addresses {
@@ -1314,10 +1346,12 @@ impl VeridexApp {
                                         ui,
                                         "주소",
                                         addr,
+                                        MemoFieldTag::Address,
                                         false,
                                         false,
                                         &mut copy_req,
                                         &mut open_req,
+                                        &mut memo_tag_req,
                                     );
                                 }
                                 for web in &card.profile.websites {
@@ -1325,10 +1359,12 @@ impl VeridexApp {
                                         ui,
                                         "웹사이트",
                                         web,
+                                        MemoFieldTag::Company,
                                         true,
                                         false,
                                         &mut copy_req,
                                         &mut open_req,
+                                        &mut memo_tag_req,
                                     );
                                 }
                                 for extra in &card.profile.extra_fields {
@@ -1342,10 +1378,12 @@ impl VeridexApp {
                                             ui,
                                             lbl,
                                             &extra.value,
+                                            MemoFieldTag::General,
                                             extra.value.starts_with("http"),
                                             false,
                                             &mut copy_req,
                                             &mut open_req,
+                                            &mut memo_tag_req,
                                         );
                                     }
                                 }
@@ -1355,6 +1393,9 @@ impl VeridexApp {
                                 }
                                 if let Some(url) = open_req {
                                     self.open_url(&url);
+                                }
+                                if let Some(tag) = memo_tag_req {
+                                    self.memo_panel.focus_with_tag(tag);
                                 }
 
                                 // Thumbnail preview of stored original card if available
