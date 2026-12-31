@@ -38,6 +38,13 @@
 
 모든 Cargo 캐시(`CARGO_HOME`), 빌드 산출물(`CARGO_TARGET_DIR`), 로컬 데이터(`VERIDEX_DATA_DIR`)는 프로젝트 내부 `.rust-env/`에 격리됩니다.
 
-## 상세 기획서 및 로드맵
-- [명함관리_프로그램_기획서_및_작성계획.md](명함관리_프로그램_기획서_및_작성계획.md)
-- [CHANGELOG.md](CHANGELOG.md)
+## 상세 문서
+- [USER_GUIDE.md](USER_GUIDE.md) — **v1.0.0 사용자 가이드** (설치·등록·OCR·메모·검색·동기화·백업·단축키)
+- [명함관리_프로그램_기획서_및_작성계획.md](명함관리_프로그램_기획서_및_작성계획.md) — 전체 기획서 및 로드맵 (완료: `v1.0.0`)
+- [CHANGELOG.md](CHANGELOG.md) — 버전별 변경 이력 (`v0.0.1` ~ `v1.0.0`)
+
+## 릴리스 빌드 패키징
+```powershell
+.\scripts\build-release.ps1
+```
+산출물은 `dist/VERIDEX-v1.0.0-windows-x64/` (`veridex.exe`, 문서, `SHA256SUMS.txt`)에 생성됩니다.

@@ -25,6 +25,7 @@ use crate::form_modal::{
     pick_image_file, render_extra_fields_editor, render_multi_field, CardFormDraft,
 };
 use crate::memo_panel::{MemoAction, MemoPanelState};
+use crate::onboarding::{OnboardingAction, OnboardingState};
 use crate::samples::build_sample_cards;
 use crate::settings_modal::{SettingsAction, SettingsModalState, SyncMode, SyncSettings};
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
@@ -67,6 +68,7 @@ pub struct VeridexApp {
     batch_modal: Option<BatchModalState>,
     next_batch_job_id: u64,
     settings_modal: Option<SettingsModalState>,
+    onboarding: Option<OnboardingState>,
     memo_panel: MemoPanelState,
     ai_config: AiProviderConfig,
     sync_settings: SyncSettings,
@@ -143,6 +145,18 @@ impl VeridexApp {
             SyncStatus::Pending { dirty_count }
         };
 
+        let onboarding_completed = repo
+            .get_setting("onboarding_completed")
+            .ok()
+            .flatten()
+            .map(|v| v == "true")
+            .unwrap_or(false);
+        let onboarding = if !onboarding_completed && auto_exit_after.is_none() && cards.is_empty() {
+            Some(OnboardingState::new(ai_config.mode))
+        } else {
+            None
+        };
+
         Self {
             repo,
             async_bus,
@@ -165,6 +179,7 @@ impl VeridexApp {
             batch_modal: None,
             next_batch_job_id: 1,
             settings_modal: None,
+            onboarding,
             memo_panel: MemoPanelState::default(),
             ai_config,
             sync_settings,
@@ -2184,6 +2199,9 @@ impl VeridexApp {
                 self.settings_modal = Some(modal);
             }
             SettingsAction::Close => {}
+            SettingsAction::OpenOnboarding => {
+                self.onboarding = Some(OnboardingState::new(self.ai_config.mode));
+            }
             SettingsAction::ToggleTheme => {
                 self.theme_mode = self.theme_mode.toggle();
                 apply_executive_theme(ctx, self.theme_mode);
@@ -2352,6 +2370,36 @@ impl VeridexApp {
                     }
                 }
                 self.settings_modal = Some(modal);
+            }
+        }
+    }
+
+    fn render_onboarding(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(mut wizard) = self.onboarding.take() else {
+            return;
+        };
+        match wizard.render(ctx, p) {
+            OnboardingAction::None => {
+                self.onboarding = Some(wizard);
+            }
+            OnboardingAction::Skip => {
+                let _ = self.repo.set_setting("onboarding_completed", "true");
+            }
+            OnboardingAction::Finish {
+                extraction_mode,
+                load_samples,
+            } => {
+                self.ai_config.mode = extraction_mode;
+                if let Ok(json) = serde_json::to_string(&self.ai_config) {
+                    let _ = self.repo.set_setting("ai_config_json", &json);
+                }
+                let _ = self.repo.set_setting("onboarding_completed", "true");
+                if load_samples && self.cards.is_empty() {
+                    self.load_sample_cards();
+                } else {
+                    self.toasts
+                        .push(ToastKind::Success, "VERIDEX 초기 설정이 완료되었습니다.");
+                }
             }
         }
     }
@@ -2575,6 +2623,7 @@ impl eframe::App for VeridexApp {
         self.render_viewer_modal(ctx, p);
         self.render_crop_inspector(ctx, p);
         self.render_settings_modal(ctx, p);
+        self.render_onboarding(ctx, p);
         self.render_duplicate_confirm(ctx, p);
         self.render_delete_confirm(ctx, p);
         self.handle_file_drop_and_paste(ctx, p);

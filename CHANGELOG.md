@@ -3,6 +3,14 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.0.0] - 2026-12-31
+### 정식 릴리스
+- 첫 실행 3단계 온보딩 마법사(`veridex-pc/src/onboarding.rs`) 추가 (건너뛰기 가능, 설정에서 재실행 지원)
+- 한국어 사용자 가이드(`USER_GUIDE.md`) 작성
+- Windows x64 릴리스 빌드·패키징 및 SHA-256 체크섬 스크립트(`scripts/build-release.ps1`) 추가
+- 기획서(`v1.2`) 및 `README.md` 정식 `v1.0.0` 완료 반영
+- 최종 품질 게이트 통과: 경고 0건, 단위/통합 테스트 47건 전수 통과, 릴리스 바이너리 GPU 스모크 정상 종료
+
 ## [0.9.2] - 2026-12-31
 ### 개선
 - Cargo 워크스페이스 및 크레이트 매니페스트 경고 제로(0) 정리 (`anyhow`, `toml`, `egui_extras`, `veridex-core`의 `thiserror` 제거 및 `serde_json`을 `[dev-dependencies]`로 이동)

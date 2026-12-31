@@ -84,6 +84,7 @@ pub enum SettingsAction {
     ExportVcardAll,
     BackupZip,
     RestoreZip,
+    OpenOnboarding,
     ToggleTheme,
 }
 
@@ -519,6 +520,9 @@ impl SettingsModalState {
                     }
                     if ui.button("백업 복원 (.zip)...").clicked() {
                         action = SettingsAction::RestoreZip;
+                    }
+                    if ui.button("시작 가이드 다시 보기").clicked() {
+                        action = SettingsAction::OpenOnboarding;
                     }
                 });
             });
