@@ -102,6 +102,7 @@ pub struct VeridexApp {
     ai_config: AiProviderConfig,
     sync_settings: SyncSettings,
     auto_extract_on_import: bool,
+    batch_precision_mode: bool,
     extracting: bool,
     extracting_back: bool,
     syncing: bool,
@@ -170,6 +171,12 @@ impl VeridexApp {
             .flatten()
             .map(|v| v != "false")
             .unwrap_or(true);
+        let batch_precision_mode = repo
+            .get_setting("batch_precision_mode")
+            .ok()
+            .flatten()
+            .map(|v| v == "true")
+            .unwrap_or(ai_config.mode == veridex_vision::ExtractionMode::AiWithLocalFallback);
 
         let initial_sync_status = if sync_settings.mode == SyncMode::Disabled {
             SyncStatus::LocalOnly { dirty_count }
@@ -216,6 +223,7 @@ impl VeridexApp {
             ai_config,
             sync_settings,
             auto_extract_on_import,
+            batch_precision_mode,
             extracting: false,
             extracting_back: false,
             syncing: false,
@@ -710,45 +718,44 @@ impl VeridexApp {
                     source_image,
                     result,
                 } => {
+                    let mut next_ai_sheet = None;
                     let mut fallback_dispatch = None;
                     if let Some(modal) = self.batch_modal.as_mut() {
                         if modal.job_id == job_id {
                             match result {
                                 Ok(sheet_res) if !sheet_res.cards.is_empty() => {
-                                    let count = modal.apply_ai_sheet_result(
-                                        &label,
-                                        &source_image,
-                                        sheet_res,
-                                    );
+                                    let count =
+                                        modal.finish_ai_sheet_ok(&label, &source_image, sheet_res);
                                     self.toasts.push(
                                         ToastKind::Success,
                                         format!("'{label}' AI 시트 분할·추출 완료 ({count}장)"),
                                     );
                                 }
                                 Ok(_) => {
-                                    modal.splitting_sheet_ai = false;
-                                    modal.add_sheet_image(&label, *source_image);
-                                    if let Some((ni, img)) = modal.next_pending_dispatch() {
-                                        fallback_dispatch = Some((job_id, ni, img));
-                                    }
+                                    modal.finish_ai_sheet_fallback(&label, *source_image);
                                     self.toasts.push(
                                         ToastKind::Warning,
-                                        "AI 시트 결과가 비어 있어 로컬 분할로 자동 전환했습니다.",
+                                        format!("'{label}' AI 결과가 비어 있어 로컬 분할로 자동 전환했습니다."),
                                     );
                                 }
                                 Err(err) => {
-                                    modal.splitting_sheet_ai = false;
-                                    modal.add_sheet_image(&label, *source_image);
-                                    if let Some((ni, img)) = modal.next_pending_dispatch() {
-                                        fallback_dispatch = Some((job_id, ni, img));
-                                    }
+                                    modal.finish_ai_sheet_fallback(&label, *source_image);
                                     self.toasts.push(
                                         ToastKind::Warning,
-                                        format!("AI 시트 분할 실패로 로컬 분할로 자동 전환: {err}"),
+                                        format!("'{label}' AI 시트 분할 실패로 로컬 분할로 자동 전환: {err}"),
                                     );
                                 }
                             }
+                            if let Some((n_label, n_img)) = modal.next_ai_sheet_dispatch() {
+                                next_ai_sheet = Some((job_id, n_label, n_img));
+                            }
+                            if let Some((ni, img)) = modal.next_pending_dispatch() {
+                                fallback_dispatch = Some((job_id, ni, img));
+                            }
                         }
+                    }
+                    if let Some((jid, n_label, n_img)) = next_ai_sheet {
+                        self.dispatch_ai_sheet(jid, n_label, n_img);
                     }
                     if let Some((jid, ni, img)) = fallback_dispatch {
                         self.dispatch_batch_item(jid, ni, img);
@@ -834,16 +841,26 @@ impl VeridexApp {
             if !paths.is_empty() {
                 let jid = self.next_batch_job_id;
                 self.next_batch_job_id += 1;
-                let mut modal = BatchModalState::new(jid);
-                let added = modal.add_paths(paths, false);
-                if let Some((idx, img)) = modal.next_pending_dispatch() {
-                    self.dispatch_batch_item(jid, idx, img);
+                let mut modal = BatchModalState::new(jid, self.batch_precision_mode);
+                let (ai_added, local_added) = modal.enqueue_paths(paths, false, false);
+                if ai_added > 0 {
+                    if let Some((label, img)) = modal.next_ai_sheet_dispatch() {
+                        self.dispatch_ai_sheet(jid, label, img);
+                    }
+                    self.toasts.push(
+                        ToastKind::Success,
+                        format!("드롭된 {ai_added}개 시트를 AI 정밀 모드 대기열에 추가했습니다."),
+                    );
+                } else {
+                    if let Some((idx, img)) = modal.next_pending_dispatch() {
+                        self.dispatch_batch_item(jid, idx, img);
+                    }
+                    self.toasts.push(
+                        ToastKind::Success,
+                        format!("드롭된 이미지에서 명함 {local_added}건을 대기열에 추가했습니다."),
+                    );
                 }
                 self.batch_modal = Some(modal);
-                self.toasts.push(
-                    ToastKind::Success,
-                    format!("드롭된 이미지에서 명함 {added}건을 대기열에 추가했습니다."),
-                );
             }
         } else if let Some(file) = dropped.into_iter().next() {
             let label = file
@@ -865,19 +882,30 @@ impl VeridexApp {
                 if pages.len() > 1 {
                     let jid = self.next_batch_job_id;
                     self.next_batch_job_id += 1;
-                    let mut modal = BatchModalState::new(jid);
-                    let mut added = 0usize;
-                    for (pi, img) in pages.into_iter().enumerate() {
-                        added += modal.add_sheet_image(&format!("{label} (p{})", pi + 1), img);
-                    }
-                    if let Some((idx, first_img)) = modal.next_pending_dispatch() {
-                        self.dispatch_batch_item(jid, idx, first_img);
+                    let mut modal = BatchModalState::new(jid, self.batch_precision_mode);
+                    if self.batch_precision_mode {
+                        let added = modal.enqueue_ai_sheet_pages(&label, pages);
+                        if let Some((n_lbl, n_img)) = modal.next_ai_sheet_dispatch() {
+                            self.dispatch_ai_sheet(jid, n_lbl, n_img);
+                        }
+                        self.toasts.push(
+                            ToastKind::Success,
+                            format!("PDF {added}페이지를 AI 정밀 모드 대기열에 추가했습니다."),
+                        );
+                    } else {
+                        let mut added = 0usize;
+                        for (pi, img) in pages.into_iter().enumerate() {
+                            added += modal.add_sheet_image(&format!("{label} (p{})", pi + 1), img);
+                        }
+                        if let Some((idx, first_img)) = modal.next_pending_dispatch() {
+                            self.dispatch_batch_item(jid, idx, first_img);
+                        }
+                        self.toasts.push(
+                            ToastKind::Success,
+                            format!("PDF에서 명함 {added}건을 대기열에 추가했습니다."),
+                        );
                     }
                     self.batch_modal = Some(modal);
-                    self.toasts.push(
-                        ToastKind::Success,
-                        format!("PDF에서 명함 {added}건을 대기열에 추가했습니다."),
-                    );
                 } else if let Some(image) = pages.into_iter().next() {
                     self.import_single_or_sheet_image(
                         &label,
@@ -1000,7 +1028,19 @@ impl VeridexApp {
             let count = sheet.cards.len();
             let jid = self.next_batch_job_id;
             self.next_batch_job_id += 1;
-            let mut modal = BatchModalState::new(jid);
+            let mut modal = BatchModalState::new(jid, self.batch_precision_mode);
+            if self.batch_precision_mode {
+                modal.enqueue_ai_sheet_pages(label, vec![img]);
+                if let Some((n_lbl, n_img)) = modal.next_ai_sheet_dispatch() {
+                    self.dispatch_ai_sheet(jid, n_lbl, n_img);
+                }
+                self.batch_modal = Some(modal);
+                self.toasts.push(
+                    ToastKind::Success,
+                    "다중 명함 시트를 감지했습니다. AI 정밀 모드로 분할·추출합니다.",
+                );
+                return;
+            }
             modal.sheet_preview = Some(veridex_vision::render_sheet_preview(&img, &sheet.cards));
             modal.last_split_notice = Some(format!(
                 "'{label}'에서 명함 {count}장을 자동 분리했습니다 (최대 {}장).",
@@ -1098,11 +1138,28 @@ impl VeridexApp {
 
     fn dispatch_batch_item(&self, job_id: u64, index: usize, image: image::DynamicImage) {
         let api_key = load_secret(KEY_AI_API);
+        let mut cfg = self.ai_config.clone();
+        if self.batch_precision_mode {
+            cfg.mode = veridex_vision::ExtractionMode::AiWithLocalFallback;
+        }
         self.async_bus.send(BackgroundCommand::ExtractBatchItem {
             job_id,
             index,
             image: Box::new(image),
-            config: self.ai_config.clone(),
+            config: cfg,
+            api_key,
+        });
+    }
+
+    fn dispatch_ai_sheet(&self, job_id: u64, label: String, image: image::DynamicImage) {
+        let api_key = load_secret(KEY_AI_API);
+        let mut cfg = self.ai_config.clone();
+        cfg.mode = veridex_vision::ExtractionMode::AiWithLocalFallback;
+        self.async_bus.send(BackgroundCommand::ExtractSheetAi {
+            job_id,
+            label,
+            image: Box::new(image),
+            config: cfg,
             api_key,
         });
     }
@@ -1116,6 +1173,22 @@ impl VeridexApp {
                 self.batch_modal = Some(modal);
             }
             BatchAction::Close => {}
+            BatchAction::SetPrecisionMode(enabled) => {
+                self.batch_precision_mode = enabled;
+                let _ = self.repo.set_setting(
+                    "batch_precision_mode",
+                    if enabled { "true" } else { "false" },
+                );
+                self.toasts.push(
+                    ToastKind::Info,
+                    if enabled {
+                        "일괄 처리 정밀 모드(AI 우선 + 로컬 폴백)가 활성화되었습니다."
+                    } else {
+                        "일괄 처리 일반 모드(로컬 분할 우선)로 전환되었습니다."
+                    },
+                );
+                self.batch_modal = Some(modal);
+            }
             BatchAction::CancelExtraction => {
                 self.toasts
                     .push(ToastKind::Info, "일괄 추출을 취소했습니다.");
@@ -1134,14 +1207,7 @@ impl VeridexApp {
                 label,
                 image,
             } => {
-                let api_key = load_secret(KEY_AI_API);
-                self.async_bus.send(BackgroundCommand::ExtractSheetAi {
-                    job_id,
-                    label,
-                    image,
-                    config: self.ai_config.clone(),
-                    api_key,
-                });
+                self.dispatch_ai_sheet(job_id, label, *image);
                 self.batch_modal = Some(modal);
             }
             BatchAction::RotateAndReextract {
@@ -1301,7 +1367,7 @@ impl VeridexApp {
                     {
                         let jid = self.next_batch_job_id;
                         self.next_batch_job_id += 1;
-                        self.batch_modal = Some(BatchModalState::new(jid));
+                        self.batch_modal = Some(BatchModalState::new(jid, self.batch_precision_mode));
                     }
 
                     ui.label(RichText::new(APP_SUBTITLE).size(11.5).color(p.text_muted));
@@ -1316,6 +1382,7 @@ impl VeridexApp {
                                 self.ai_config.clone(),
                                 has_secret(KEY_AI_API),
                                 self.auto_extract_on_import,
+                                self.batch_precision_mode,
                                 self.sync_settings.clone(),
                                 has_secret(veridex_sync::KEY_GDRIVE_REFRESH_TOKEN),
                             ));
@@ -3495,15 +3562,20 @@ impl VeridexApp {
                     .push(ToastKind::Info, "저장된 API 키를 삭제했습니다.");
                 self.settings_modal = Some(modal);
             }
-            SettingsAction::SaveAiConfig(cfg, auto_ext) => {
+            SettingsAction::SaveAiConfig(cfg, auto_ext, batch_prec) => {
                 self.ai_config = cfg.clone();
                 self.auto_extract_on_import = auto_ext;
+                self.batch_precision_mode = batch_prec;
                 if let Ok(json) = serde_json::to_string(&cfg) {
                     let _ = self.repo.set_setting("ai_config_json", &json);
                 }
                 let _ = self.repo.set_setting(
                     "auto_extract_on_import",
                     if auto_ext { "true" } else { "false" },
+                );
+                let _ = self.repo.set_setting(
+                    "batch_precision_mode",
+                    if batch_prec { "true" } else { "false" },
                 );
                 self.toasts.push(ToastKind::Success, "설정을 저장했습니다.");
                 self.settings_modal = Some(modal);

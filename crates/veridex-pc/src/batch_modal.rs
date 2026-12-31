@@ -1,5 +1,6 @@
 //! Batch business card image import and sequential review modal.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
@@ -60,6 +61,7 @@ pub struct BatchItem {
 pub enum BatchAction {
     None,
     Close,
+    SetPrecisionMode(bool),
     StartExtraction {
         job_id: u64,
         index: usize,
@@ -95,30 +97,141 @@ pub struct BatchModalState {
     pub selected_index: usize,
     pub extracting_index: Option<usize>,
     pub cancelled: bool,
+    pub precision_mode: bool,
     pub auto_split_sheets: bool,
-    pub splitting_sheet_ai: bool,
+    pub pending_ai_sheets: VecDeque<(String, DynamicImage)>,
+    pub active_ai_sheet_label: Option<String>,
+    pub total_ai_sheets_enqueued: usize,
+    pub completed_ai_sheets: usize,
     pub sheet_preview: Option<DynamicImage>,
     pub show_sheet_preview: bool,
     pub last_split_notice: Option<String>,
 }
 
 impl BatchModalState {
-    pub fn new(job_id: u64) -> Self {
+    pub fn new(job_id: u64, precision_mode: bool) -> Self {
         Self {
             job_id,
             items: Vec::new(),
             selected_index: 0,
             extracting_index: None,
             cancelled: false,
+            precision_mode,
             auto_split_sheets: true,
-            splitting_sheet_ai: false,
+            pending_ai_sheets: VecDeque::new(),
+            active_ai_sheet_label: None,
+            total_ai_sheets_enqueued: 0,
+            completed_ai_sheets: 0,
             sheet_preview: None,
             show_sheet_preview: false,
             last_split_notice: None,
         }
     }
 
-    /// Loads image paths into the batch queue. When `auto_split_sheets` is enabled,
+    /// Returns `true` when either a single-card OCR job or an AI sheet precision split is active.
+    pub fn is_busy(&self) -> bool {
+        self.extracting_index.is_some() || self.active_ai_sheet_label.is_some()
+    }
+
+    /// Enqueues one or more pages of a scanned document into the AI precision sheet queue.
+    pub fn enqueue_ai_sheet_pages(&mut self, label: &str, pages: Vec<DynamicImage>) -> usize {
+        let multi = pages.len() > 1;
+        let mut added = 0usize;
+        for (p_idx, img) in pages.into_iter().enumerate() {
+            let page_label = if multi {
+                format!("{label} (p{})", p_idx + 1)
+            } else {
+                label.to_string()
+            };
+            self.pending_ai_sheets.push_back((page_label, img));
+            self.total_ai_sheets_enqueued += 1;
+            added += 1;
+        }
+        added
+    }
+
+    /// Loads image/PDF paths into either the AI precision sheet queue or the local queue.
+    /// Returns `(ai_sheets_added, local_items_added)`.
+    pub fn enqueue_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        force_split: bool,
+        force_ai_sheet: bool,
+    ) -> (usize, usize) {
+        let use_ai_sheet =
+            force_ai_sheet || (self.precision_mode && (self.auto_split_sheets || force_split));
+        if use_ai_sheet {
+            let mut ai_added = 0usize;
+            for path in paths {
+                if !is_supported_image(&path) {
+                    continue;
+                }
+                let file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                if let Ok(pages) = veridex_vision::load_document_pages(&path) {
+                    ai_added += self.enqueue_ai_sheet_pages(&file_name, pages);
+                }
+            }
+            return (ai_added, 0);
+        }
+        let local_added = self.add_paths(paths, force_split);
+        (0, local_added)
+    }
+
+    /// Pops the next queued AI precision sheet if no AI sheet request is currently running.
+    pub fn next_ai_sheet_dispatch(&mut self) -> Option<(String, DynamicImage)> {
+        if self.cancelled || self.active_ai_sheet_label.is_some() {
+            return None;
+        }
+        let (label, img) = self.pending_ai_sheets.pop_front()?;
+        self.active_ai_sheet_label = Some(label.clone());
+        let cur = self.completed_ai_sheets + 1;
+        let tot = self.total_ai_sheets_enqueued.max(cur);
+        self.last_split_notice = Some(format!("AI 정밀 분할·추출 중 (시트 {cur}/{tot}): {label}"));
+        Some((label, img))
+    }
+
+    /// Marks the active AI sheet call as succeeded and populates its extracted cards.
+    pub fn finish_ai_sheet_ok(
+        &mut self,
+        label: &str,
+        source_image: &DynamicImage,
+        res: SheetAiExtractionResult,
+    ) -> usize {
+        self.active_ai_sheet_label = None;
+        self.completed_ai_sheets += 1;
+        let count = self.apply_ai_sheet_result(label, source_image, res);
+        self.last_split_notice = Some(format!(
+            "AI 정밀 시트 완료 ({}/{}) · '{label}'에서 {count}장 추출됨",
+            self.completed_ai_sheets,
+            self.total_ai_sheets_enqueued.max(self.completed_ai_sheets)
+        ));
+        count
+    }
+
+    /// Marks the active AI sheet call as failed/empty and falls back to local sheet splitting.
+    pub fn finish_ai_sheet_fallback(&mut self, label: &str, source_image: DynamicImage) {
+        self.active_ai_sheet_label = None;
+        self.completed_ai_sheets += 1;
+        self.add_sheet_image(label, source_image);
+    }
+
+    /// Cancels active and pending AI sheet or local extraction jobs.
+    pub fn cancel_all(&mut self) {
+        self.cancelled = true;
+        self.pending_ai_sheets.clear();
+        self.active_ai_sheet_label = None;
+        self.extracting_index = None;
+        for item in &mut self.items {
+            if item.status == BatchItemStatus::Extracting {
+                item.status = BatchItemStatus::Pending;
+            }
+        }
+    }
+
+    /// Loads image paths into the local batch queue. When `auto_split_sheets` is enabled,
     /// multi-card flatbed scans (up to `MAX_CARDS_PER_SHEET` = 12 per image) are auto-split.
     pub fn add_paths(&mut self, paths: Vec<PathBuf>, force_split: bool) -> usize {
         let mut added = 0usize;
@@ -275,7 +388,6 @@ impl BatchModalState {
         source_image: &DynamicImage,
         res: SheetAiExtractionResult,
     ) -> usize {
-        self.splitting_sheet_ai = false;
         let preview_cards: Vec<DetectedSheetCard> = res
             .cards
             .iter()
@@ -400,30 +512,24 @@ impl BatchModalState {
                     )
                     .fill(p.accent_navy);
                     if ui
-                        .add_enabled(!self.splitting_sheet_ai, ai_sheet_btn)
+                        .add(ai_sheet_btn)
                         .on_hover_text(
-                            "Google Gemini Helium API 1회 호출로 스캔 시트(최대 12장, PDF 지원)의 모든 명함을 검출·회전·추출합니다 (오류 시 로컬 분할로 자동 폴백)",
+                            "Google Gemini Helium API로 여러 스캔 시트·다중 페이지 PDF(시트당 최대 12장)를 순차 정밀 분할·회전·추출합니다 (오류 시 로컬 분할로 자동 폴백)",
                         )
                         .clicked()
                     {
-                        if let Some(file) = rfd::FileDialog::new()
-                            .set_title("AI 정밀 분할할 다중 명함 스캔 시트 선택")
+                        if let Some(files) = rfd::FileDialog::new()
+                            .set_title("AI 정밀 분할할 다중 명함 스캔 시트/PDF 선택 (복수 선택 가능)")
                             .add_filter(
                                 "이미지 및 PDF",
                                 &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
                             )
-                            .pick_file()
+                            .pick_files()
                         {
-                            if let Ok(pages) = veridex_vision::load_document_pages(&file) {
-                                if let Some(img) = pages.into_iter().next() {
-                                    let label = file
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().into_owned())
-                                        .unwrap_or_else(|| "sheet.tif".into());
-                                    self.cancelled = false;
-                                    self.splitting_sheet_ai = true;
-                                    self.last_split_notice =
-                                        Some(format!("'{label}' AI 시트 정밀 분할·추출 요청 중..."));
+                            self.cancelled = false;
+                            let (ai_added, _) = self.enqueue_paths(files, true, true);
+                            if ai_added > 0 {
+                                if let Some((label, img)) = self.next_ai_sheet_dispatch() {
                                     action = BatchAction::StartAiSheetSplit {
                                         job_id: self.job_id,
                                         label,
@@ -441,7 +547,7 @@ impl BatchModalState {
                     if ui
                         .add(sheet_btn)
                         .on_hover_text(
-                            "평판 스캐너로 여러 장(최대 12장)을 한 장에 스캔한 이미지·PDF를 자동 분할해 추출합니다",
+                            "정밀 모드와 무관하게 로컬 오프라인 엔진으로 스캔 시트(최대 12장)를 즉시 분할합니다",
                         )
                         .clicked()
                     {
@@ -474,8 +580,16 @@ impl BatchModalState {
                             .pick_files()
                         {
                             self.cancelled = false;
-                            self.add_paths(files, false);
-                            if let Some((idx, img)) = self.next_pending_dispatch() {
+                            let (ai_added, _) = self.enqueue_paths(files, false, false);
+                            if ai_added > 0 {
+                                if let Some((label, img)) = self.next_ai_sheet_dispatch() {
+                                    action = BatchAction::StartAiSheetSplit {
+                                        job_id: self.job_id,
+                                        label,
+                                        image: Box::new(img),
+                                    };
+                                }
+                            } else if let Some((idx, img)) = self.next_pending_dispatch() {
                                 action = BatchAction::StartExtraction {
                                     job_id: self.job_id,
                                     index: idx,
@@ -491,8 +605,16 @@ impl BatchModalState {
                         {
                             let files = collect_images_in_folder(&dir);
                             self.cancelled = false;
-                            self.add_paths(files, false);
-                            if let Some((idx, img)) = self.next_pending_dispatch() {
+                            let (ai_added, _) = self.enqueue_paths(files, false, false);
+                            if ai_added > 0 {
+                                if let Some((label, img)) = self.next_ai_sheet_dispatch() {
+                                    action = BatchAction::StartAiSheetSplit {
+                                        job_id: self.job_id,
+                                        label,
+                                        image: Box::new(img),
+                                    };
+                                }
+                            } else if let Some((idx, img)) = self.next_pending_dispatch() {
                                 action = BatchAction::StartExtraction {
                                     job_id: self.job_id,
                                     index: idx,
@@ -506,18 +628,12 @@ impl BatchModalState {
                         ui.toggle_value(&mut self.show_sheet_preview, "시트 분할 영역 보기");
                     }
 
-                    if self.extracting_index.is_some()
+                    if self.is_busy()
                         && ui
                             .button(RichText::new("추출 취소").color(p.danger))
                             .clicked()
                     {
-                        self.cancelled = true;
-                        self.extracting_index = None;
-                        for item in &mut self.items {
-                            if item.status == BatchItemStatus::Extracting {
-                                item.status = BatchItemStatus::Pending;
-                            }
-                        }
+                        self.cancel_all();
                         action = BatchAction::CancelExtraction;
                     }
 
@@ -546,19 +662,44 @@ impl BatchModalState {
                     });
                 });
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let prec_resp = ui
+                        .checkbox(
+                            &mut self.precision_mode,
+                            RichText::new("일괄 처리 정밀 모드 (AI 시트 정밀 분할·추출)")
+                                .family(bold_family())
+                                .size(12.0),
+                        )
+                        .on_hover_text(
+                            "활성화 시 여러 파일·폴더·다중 페이지 PDF·드래그 앤 드롭을 Google Gemini Helium AI 정밀 분할·추출로 순차 처리합니다 (API 키 미등록/오류 시 로컬 모드로 자동 폴백)",
+                        );
+                    if prec_resp.changed() {
+                        action = BatchAction::SetPrecisionMode(self.precision_mode);
+                    }
+                    if self.precision_mode {
+                        egui::Frame::new()
+                            .fill(p.important_bg)
+                            .stroke(Stroke::new(1.0_f32, p.accent_gold))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("정밀 모드 ON · AI 우선 + 로컬 자동 폴백")
+                                        .family(bold_family())
+                                        .size(10.5)
+                                        .color(p.important_border),
+                                );
+                            });
+                    }
+                    ui.separator();
                     ui.checkbox(
                         &mut self.auto_split_sheets,
                         "다중 명함 시트 자동 분할 (1장당 최대 12장)",
                     );
-                    if let Some(ref notice) = self.last_split_notice {
-                        ui.label(
-                            RichText::new(format!("  • {notice}"))
-                                .size(11.5)
-                                .color(p.success),
-                        );
-                    }
                 });
+                if let Some(ref notice) = self.last_split_notice {
+                    ui.label(RichText::new(format!("• {notice}")).size(11.5).color(p.success));
+                }
 
                 if self.show_sheet_preview {
                     if let Some(ref prev) = self.sheet_preview {
@@ -587,24 +728,51 @@ impl BatchModalState {
                 ui.add_space(6.0);
                 let total = self.items.len();
                 let done = self.completed_count();
-                let progress = if total == 0 {
-                    0.0_f32
+                let (progress, bar_text) = if let Some(ref active_sheet) =
+                    self.active_ai_sheet_label
+                {
+                    let stot = self.total_ai_sheets_enqueued.max(1);
+                    let scur = (self.completed_ai_sheets + 1).min(stot);
+                    let p_val = self.completed_ai_sheets as f32 / stot as f32;
+                    (
+                        p_val,
+                        format!(
+                            "AI 정밀 분할·추출 중 (시트 {scur}/{stot}): {active_sheet} — 추출된 명함 {total}건"
+                        ),
+                    )
                 } else {
-                    done as f32 / total as f32
+                    let p_val = if total == 0 {
+                        0.0_f32
+                    } else {
+                        done as f32 / total as f32
+                    };
+                    let txt = if let Some(ex_idx) = self.extracting_index {
+                        let cur = self
+                            .items
+                            .get(ex_idx)
+                            .map(|i| i.file_name.as_str())
+                            .unwrap_or("");
+                        format!("추출 중 ({done}/{total}): {cur}")
+                    } else if total == 0 {
+                        if self.precision_mode {
+                            "파일 또는 폴더를 선택하면 AI 정밀 모드로 일괄 분할·추출합니다."
+                                .to_string()
+                        } else {
+                            "이미지 파일 또는 폴더를 선택하여 일괄 등록을 시작하세요.".to_string()
+                        }
+                    } else {
+                        format!("진행률: {done} / {total}건 완료")
+                    };
+                    (p_val, txt)
                 };
-                let bar_text = if let Some(ex_idx) = self.extracting_index {
-                    let cur = self
-                        .items
-                        .get(ex_idx)
-                        .map(|i| i.file_name.as_str())
-                        .unwrap_or("");
-                    format!("추출 중 ({done}/{total}): {cur}")
-                } else if total == 0 {
-                    "이미지 파일 또는 폴더를 선택하여 일괄 등록을 시작하세요.".to_string()
+                if self.active_ai_sheet_label.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.add(egui::ProgressBar::new(progress).text(bar_text));
+                    });
                 } else {
-                    format!("진행률: {done} / {total}건 완료")
-                };
-                ui.add(egui::ProgressBar::new(progress).text(bar_text));
+                    ui.add(egui::ProgressBar::new(progress).text(bar_text));
+                }
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
@@ -612,12 +780,25 @@ impl BatchModalState {
                 if self.items.is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(80.0);
-                        ui.label(
-                            RichText::new("등록할 명함 사진이 없습니다.")
+                        if self.active_ai_sheet_label.is_some() {
+                            ui.spinner();
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(
+                                    "Google Gemini Helium 정밀 모드로 스캔 시트를 분석하는 중입니다...",
+                                )
                                 .family(bold_family())
-                                .size(15.0)
-                                .color(p.text_secondary),
-                        );
+                                .size(14.0)
+                                .color(p.accent_navy),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("등록할 명함 사진이 없습니다.")
+                                    .family(bold_family())
+                                    .size(15.0)
+                                    .color(p.text_secondary),
+                            );
+                        }
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new("지원 형식: PNG, JPG, JPEG, WEBP, BMP, TIF, TIFF, PDF")
@@ -1189,4 +1370,56 @@ fn is_supported_image(path: &Path) -> bool {
             )
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn precision_mode_queues_multiple_sheets_and_dispatches_sequentially() {
+        let mut modal = BatchModalState::new(1, true);
+        let img1 = DynamicImage::new_rgb8(600, 400);
+        let img2 = DynamicImage::new_rgb8(600, 400);
+        let added = modal.enqueue_ai_sheet_pages("scan.pdf", vec![img1, img2]);
+        assert_eq!(added, 2);
+        assert_eq!(modal.total_ai_sheets_enqueued, 2);
+        assert_eq!(modal.pending_ai_sheets.len(), 2);
+
+        let (lbl1, s1) = modal.next_ai_sheet_dispatch().expect("first sheet");
+        assert_eq!(lbl1, "scan.pdf (p1)");
+        assert!(modal.is_busy());
+        // Cannot dispatch second while first is still active
+        assert!(modal.next_ai_sheet_dispatch().is_none());
+
+        modal.finish_ai_sheet_fallback(&lbl1, s1);
+        assert_eq!(modal.completed_ai_sheets, 1);
+        assert_eq!(modal.items.len(), 1);
+        assert!(!modal.is_busy());
+
+        let (lbl2, _) = modal.next_ai_sheet_dispatch().expect("second sheet");
+        assert_eq!(lbl2, "scan.pdf (p2)");
+        modal.cancel_all();
+        assert!(!modal.is_busy());
+        assert!(modal.pending_ai_sheets.is_empty());
+        assert!(modal.next_ai_sheet_dispatch().is_none());
+    }
+
+    #[test]
+    fn local_mode_bypasses_ai_sheet_queue() {
+        let mut modal = BatchModalState::new(2, false);
+        let tmp =
+            std::env::temp_dir().join(format!("veridex_batch_test_{}.png", std::process::id()));
+        DynamicImage::new_rgb8(400, 240)
+            .save(&tmp)
+            .expect("save temp png");
+
+        let (ai_added, local_added) = modal.enqueue_paths(vec![tmp.clone()], false, false);
+        let _ = std::fs::remove_file(&tmp);
+
+        assert_eq!(ai_added, 0);
+        assert_eq!(local_added, 1);
+        assert!(modal.pending_ai_sheets.is_empty());
+        assert_eq!(modal.items.len(), 1);
+    }
 }

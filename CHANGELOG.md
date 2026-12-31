@@ -3,6 +3,17 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.2.3] - 2027-01-01
+### 추가 및 개선
+- **일괄 처리 정밀 모드 옵션 추가** (`veridex-pc/src/batch_modal.rs`, `settings_modal.rs`, `app.rs`)
+  - 일괄 등록 창에 **`☑ 일괄 처리 정밀 모드 (AI 시트 정밀 분할·추출)`** 토글 및 **환경 설정 → 추출 / AI** 기본값 저장 옵션(`batch_precision_mode`) 추가 (초기값은 현재 AI 듀얼 모드 설정 연동)
+  - 다중 파일(`이미지/PDF 여러 장...`), 폴더(`폴더 선택...`), 다중 페이지 PDF, 탐색기 복수 파일 드래그 앤 드롭, 다중 명함 이미지 드롭/`Ctrl+V` 붙여넣기 모두 정밀 모드 활성화 시 **Google Gemini Helium AI 시트 정밀 분할·추출 대기열**(`VecDeque`)로 순차 처리 (키 미등록·오류·빈 응답 시 로컬 분할/추출로 투명 자동 폴백)
+  - **`[AI 시트 정밀 분할 (Helium)...]`** 버튼이 **복수 파일·다중 페이지 PDF 동시 선택**을 지원하도록 확장
+  - 시트 단위 AI 정밀 분할 진행률 표시(`시트 n/m · 추출된 명함 k건`), `정밀 모드 ON · AI 우선 + 로컬 자동 폴백` 상태 배지, 전체 대기열 취소(`cancel_all`) 지원
+  - `[로컬 시트 분할 (최대 12장)...]` 버튼은 정밀 모드 설정과 무관하게 항상 즉시 오프라인 로컬 분할 실행
+  - 정밀 모드 다중 시트 대기열 순차 디스패치/폴백/취소 및 로컬 모드 우회 단위 테스트 2건 추가
+- `releases/v1.2.3/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.2.2] - 2027-01-01
 ### 추가 및 개선
 - **네이티브 PDF 스캔 파일 지원 (`Windows.Data.Pdf`)** (`veridex-vision/src/io.rs`, `batch_modal.rs`, `form_modal.rs`, `app.rs`)

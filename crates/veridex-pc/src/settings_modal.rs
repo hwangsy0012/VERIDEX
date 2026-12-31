@@ -62,6 +62,7 @@ pub struct SettingsModalState {
     pub api_key_input: String,
     pub api_key_saved: bool,
     pub auto_extract_on_import: bool,
+    pub batch_precision_mode: bool,
     pub sync_settings: SyncSettings,
     pub gdrive_secret_input: String,
     pub gdrive_connected: bool,
@@ -70,7 +71,7 @@ pub struct SettingsModalState {
 pub enum SettingsAction {
     None,
     Close,
-    SaveAiConfig(AiProviderConfig, bool),
+    SaveAiConfig(AiProviderConfig, bool, bool),
     SaveApiKey(String),
     DeleteApiKey,
     SaveSyncSettings(SyncSettings),
@@ -93,6 +94,7 @@ impl SettingsModalState {
         ai_config: AiProviderConfig,
         api_key_saved: bool,
         auto_extract_on_import: bool,
+        batch_precision_mode: bool,
         sync_settings: SyncSettings,
         gdrive_connected: bool,
     ) -> Self {
@@ -102,6 +104,7 @@ impl SettingsModalState {
             api_key_input: String::new(),
             api_key_saved,
             auto_extract_on_import,
+            batch_precision_mode,
             sync_settings,
             gdrive_secret_input: String::new(),
             gdrive_connected,
@@ -192,6 +195,10 @@ impl SettingsModalState {
                 ui.checkbox(
                     &mut self.auto_extract_on_import,
                     "명함 이미지 불러오기/드롭/붙여넣기 시 자동 추출 실행",
+                );
+                ui.checkbox(
+                    &mut self.batch_precision_mode,
+                    "일괄 처리 시 AI 정밀 모드 기본 사용 (여러 파일·폴더·PDF 시트 정밀 분할)",
                 );
 
                 if self.ai_config.mode == ExtractionMode::AiWithLocalFallback {
@@ -320,6 +327,7 @@ impl SettingsModalState {
                     action = SettingsAction::SaveAiConfig(
                         self.ai_config.clone(),
                         self.auto_extract_on_import,
+                        self.batch_precision_mode,
                     );
                 }
             });
