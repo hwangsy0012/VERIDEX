@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.6.0] - 2026-12-31
+### Added
+- SQLite `FTS5` virtual table (`cards_fts`) indexing profile, phone digits, emails, addresses, websites, cumulative memos, and raw OCR text (`veridex-sync/src/local_db.rs`).
+- Punctuation-safe FTS5 query builder (`build_fts_query`) and `search_cards` returning `SearchHit` with `matched_in_memo` flag.
+- Automatic FTS5 backfill on existing database upgrades and unit tests verifying memo-only keyword search and email/punctuation safety.
+
 ## [0.5.2] - 2026-12-31
 ### Added
 - `[중요 메모만 보기]` filter toggle and per-field tag filter pills in the cumulative memo header.

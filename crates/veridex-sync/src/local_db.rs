@@ -5,10 +5,17 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use tracing::info;
-use veridex_core::{BusinessCard, CardMemo, MemoFieldTag, SortOrder};
+use veridex_core::{BusinessCard, CardMemo, MemoFieldTag, SearchFilter, SortOrder};
 
 use crate::assets::AssetStore;
 use crate::error::{Result, SyncError};
+
+/// Search hit returned by `LocalRepository::search_cards`.
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub card: BusinessCard,
+    pub matched_in_memo: bool,
+}
 
 /// Sync tracking metadata for a single business card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,7 +120,92 @@ impl LocalRepository {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(
+                card_id UNINDEXED,
+                name,
+                company,
+                department,
+                title,
+                phones,
+                phones_digits,
+                emails,
+                addresses,
+                websites,
+                memos_text,
+                raw_ocr_text,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
             "#,
+        )?;
+        self.backfill_fts_if_needed()?;
+        Ok(())
+    }
+
+    fn backfill_fts_if_needed(&self) -> Result<()> {
+        let active_cards: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM cards WHERE is_deleted = 0", [], |r| {
+                    r.get(0)
+                })?;
+        let indexed_rows: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM cards_fts", [], |r| r.get(0))?;
+        if active_cards > 0 && indexed_rows != active_cards {
+            let cards = self.list_cards(SortOrder::UpdatedDesc)?;
+            self.conn.execute("DELETE FROM cards_fts", [])?;
+            for card in &cards {
+                Self::index_card_fts(&self.conn, card)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn index_card_fts(conn: &Connection, card: &BusinessCard) -> Result<()> {
+        conn.execute("DELETE FROM cards_fts WHERE card_id = ?1", params![card.id])?;
+        if card.is_deleted {
+            return Ok(());
+        }
+        let p = &card.profile;
+        let all_phones: Vec<&str> = p
+            .mobiles
+            .iter()
+            .chain(p.phones.iter())
+            .chain(p.faxes.iter())
+            .map(String::as_str)
+            .collect();
+        let phones_joined = all_phones.join(" ");
+        let phones_digits: String = all_phones
+            .iter()
+            .map(|s| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let memos_text = card
+            .active_memos()
+            .map(|m| format!("{} {}", m.field_tag.label_ko(), m.content))
+            .collect::<Vec<_>>()
+            .join(" ");
+        conn.execute(
+            r#"
+            INSERT INTO cards_fts (
+                card_id, name, company, department, title, phones, phones_digits,
+                emails, addresses, websites, memos_text, raw_ocr_text
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            "#,
+            params![
+                card.id,
+                format!("{} {}", p.name, p.name_sub),
+                format!("{} {}", p.company, p.company_sub),
+                p.department,
+                p.title,
+                phones_joined,
+                phones_digits,
+                p.emails.join(" "),
+                p.addresses.join(" "),
+                p.websites.join(" "),
+                memos_text,
+                p.raw_ocr_text,
+            ],
         )?;
         Ok(())
     }
@@ -211,8 +303,73 @@ impl LocalRepository {
             params![card.id, card.revision as i64, content_hash, dirty_int],
         )?;
 
+        Self::index_card_fts(&tx, card)?;
         tx.commit()?;
         Ok(content_hash)
+    }
+
+    /// Searches active cards using SQLite FTS5 across profile, phones, emails, addresses, memos, and OCR text.
+    pub fn search_cards(&self, filter: &SearchFilter, order: SortOrder) -> Result<Vec<SearchHit>> {
+        let q = filter.query.trim();
+        let q_lower = q.to_lowercase();
+        let q_digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
+
+        let base_cards = if q.is_empty() {
+            self.list_cards(order)?
+        } else {
+            let fts_match = build_fts_query(q);
+            let mut matched_ids = Vec::new();
+            if let Some(expr) = fts_match {
+                let sql = "SELECT card_id FROM cards_fts WHERE cards_fts MATCH ?1";
+                if let Ok(mut stmt) = self.conn.prepare(sql) {
+                    if let Ok(rows) = stmt.query_map(params![expr], |r| r.get::<_, String>(0)) {
+                        for r in rows.flatten() {
+                            matched_ids.push(r);
+                        }
+                    }
+                }
+            }
+            // Also include exact substring matches (handles partial Korean syllables & phone suffixes)
+            let all_cards = self.list_cards(order)?;
+            all_cards
+                .into_iter()
+                .filter(|c| {
+                    matched_ids.iter().any(|id| id == &c.id)
+                        || card_contains_query(c, &q_lower, &q_digits)
+                })
+                .collect()
+        };
+
+        let mut hits = Vec::new();
+        for card in base_cards {
+            if filter.only_with_important_memos && card.important_memo_count() == 0 {
+                continue;
+            }
+            if let Some(ref comp) = filter.company_filter {
+                if card.profile.company != *comp {
+                    continue;
+                }
+            }
+            if let Some(ref tag) = filter.memo_tag_filter {
+                if !card.active_memos().any(|m| &m.field_tag == tag) {
+                    continue;
+                }
+            }
+            if let Some(cf) = filter.color_family_filter {
+                if card.visual_theme.color_family != cf {
+                    continue;
+                }
+            }
+            let matched_in_memo = !q_lower.is_empty()
+                && card
+                    .active_memos()
+                    .any(|m| m.content.to_lowercase().contains(&q_lower));
+            hits.push(SearchHit {
+                card,
+                matched_in_memo,
+            });
+        }
+        Ok(hits)
     }
 
     /// Retrieves a single card by ID (including tombstoned cards if present).
@@ -468,6 +625,61 @@ impl LocalRepository {
     }
 }
 
+fn build_fts_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split_whitespace()
+        .map(|t| {
+            let clean: String = t
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            clean
+        })
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\"{s}\"*"))
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" AND "))
+    }
+}
+
+fn card_contains_query(card: &BusinessCard, q_lower: &str, q_digits: &str) -> bool {
+    let p = &card.profile;
+    if !q_digits.is_empty() && q_digits.len() >= 3 {
+        let digit_hit = p
+            .mobiles
+            .iter()
+            .chain(p.phones.iter())
+            .chain(p.faxes.iter())
+            .any(|ph| {
+                let d: String = ph.chars().filter(|c| c.is_ascii_digit()).collect();
+                d.contains(q_digits)
+            });
+        if digit_hit {
+            return true;
+        }
+    }
+    p.name.to_lowercase().contains(q_lower)
+        || p.name_sub.to_lowercase().contains(q_lower)
+        || p.company.to_lowercase().contains(q_lower)
+        || p.company_sub.to_lowercase().contains(q_lower)
+        || p.department.to_lowercase().contains(q_lower)
+        || p.title.to_lowercase().contains(q_lower)
+        || p.emails.iter().any(|e| e.to_lowercase().contains(q_lower))
+        || p.addresses
+            .iter()
+            .any(|a| a.to_lowercase().contains(q_lower))
+        || p.websites
+            .iter()
+            .any(|w| w.to_lowercase().contains(q_lower))
+        || p.raw_ocr_text.to_lowercase().contains(q_lower)
+        || card
+            .active_memos()
+            .any(|m| m.content.to_lowercase().contains(q_lower))
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
@@ -527,5 +739,49 @@ mod tests {
         repo2.soft_delete_card(&id, "pc-windows").unwrap();
         assert!(repo2.list_cards(SortOrder::UpdatedDesc).unwrap().is_empty());
         assert_eq!(repo2.list_all_cards_including_deleted().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fts5_search_matches_memo_only_keywords_and_safe_punctuation() {
+        let tmp = TempDir::new().unwrap();
+        let mut repo = LocalRepository::open(tmp.path()).unwrap();
+        let mut card = BusinessCard::new(ContactProfile {
+            name: "최윤서".into(),
+            company: "미래전략파트너스".into(),
+            mobiles: vec!["010-4422-9988".into()],
+            emails: vec!["ys@mirae.co.kr".into()],
+            ..Default::default()
+        });
+        card.add_memo(
+            MemoFieldTag::Meeting,
+            "싱가포르 컨퍼런스 VIP 초대 논의",
+            true,
+            "pc-windows",
+        );
+        repo.upsert_card(&card, true).unwrap();
+
+        let hits = repo
+            .search_cards(
+                &SearchFilter {
+                    query: "싱가포르".into(),
+                    ..Default::default()
+                },
+                SortOrder::UpdatedDesc,
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].matched_in_memo);
+
+        // Punctuation must never cause an FTS5 syntax error
+        let email_hits = repo
+            .search_cards(
+                &SearchFilter {
+                    query: "ys@mirae.co.kr".into(),
+                    ..Default::default()
+                },
+                SortOrder::UpdatedDesc,
+            )
+            .unwrap();
+        assert_eq!(email_hits.len(), 1);
     }
 }

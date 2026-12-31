@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use tracing::{info, warn};
 use veridex_core::{
-    app_version, BusinessCard, MemoFieldTag, SortOrder, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO,
+    app_version, BusinessCard, MemoFieldTag, SearchFilter, SortOrder, APP_NAME, APP_SUBTITLE,
+    APP_SUBTITLE_KO,
 };
 use veridex_sync::{
-    delete_secret, has_secret, load_secret, store_secret, LocalRepository, KEY_AI_API,
+    delete_secret, has_secret, load_secret, store_secret, LocalRepository, SearchHit, KEY_AI_API,
 };
 use veridex_vision::AiProviderConfig;
 
@@ -50,6 +51,7 @@ pub struct VeridexApp {
     cards: Vec<BusinessCard>,
     selected_card_id: Option<String>,
     search_query: String,
+    search_hits: Vec<SearchHit>,
     sort_order: SortOrder,
     theme_mode: ThemeMode,
     toasts: ToastQueue,
@@ -86,6 +88,14 @@ impl VeridexApp {
         async_bus.send(BackgroundCommand::Ping);
 
         let cards = repo.list_cards(SortOrder::UpdatedDesc).unwrap_or_default();
+        let search_hits = cards
+            .iter()
+            .cloned()
+            .map(|card| SearchHit {
+                card,
+                matched_in_memo: false,
+            })
+            .collect();
         let selected_card_id = cards.first().map(|c| c.id.clone());
         let dirty_count = repo.dirty_card_count().unwrap_or(0);
 
@@ -118,6 +128,7 @@ impl VeridexApp {
             cards,
             selected_card_id,
             search_query: String::new(),
+            search_hits,
             sort_order: SortOrder::UpdatedDesc,
             theme_mode,
             toasts: ToastQueue::new(),
@@ -143,6 +154,7 @@ impl VeridexApp {
         match self.repo.list_cards(self.sort_order) {
             Ok(list) => {
                 self.cards = list;
+                self.refresh_search();
                 if let Some(sel) = &self.selected_card_id {
                     if !self.cards.iter().any(|c| &c.id == sel) {
                         self.selected_card_id = self.cards.first().map(|c| c.id.clone());
@@ -158,6 +170,16 @@ impl VeridexApp {
                 self.toasts
                     .push(ToastKind::Error, format!("목록 불러오기 실패: {err}"));
             }
+        }
+    }
+
+    fn refresh_search(&mut self) {
+        let filter = SearchFilter {
+            query: self.search_query.clone(),
+            ..Default::default()
+        };
+        if let Ok(hits) = self.repo.search_cards(&filter, self.sort_order) {
+            self.search_hits = hits;
         }
     }
 
@@ -505,29 +527,6 @@ impl VeridexApp {
         self.toasts.prune();
     }
 
-    fn filtered_cards(&self) -> Vec<&BusinessCard> {
-        let q = self.search_query.trim().to_lowercase();
-        if q.is_empty() {
-            return self.cards.iter().collect();
-        }
-        self.cards
-            .iter()
-            .filter(|c| {
-                c.profile.name.to_lowercase().contains(&q)
-                    || c.profile.company.to_lowercase().contains(&q)
-                    || c.profile.title.to_lowercase().contains(&q)
-                    || c.profile.department.to_lowercase().contains(&q)
-                    || c.profile
-                        .mobiles
-                        .iter()
-                        .any(|m| m.to_lowercase().contains(&q))
-                    || c.memos
-                        .iter()
-                        .any(|m| !m.is_deleted && m.content.to_lowercase().contains(&q))
-            })
-            .collect()
-    }
-
     fn handle_file_drop_and_paste(&mut self, ctx: &egui::Context, p: Palette) {
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if hovering {
@@ -797,15 +796,20 @@ impl VeridexApp {
                     .stroke(Stroke::new(1.0_f32, p.border)),
             )
             .show(ctx, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search_query)
-                        .hint_text("이름, 회사, 직책, 번호, 메모 검색...")
-                        .desired_width(ui.available_width() - 4.0),
-                );
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .hint_text("이름, 회사, 초성, 번호, 메모 검색...")
+                            .desired_width(ui.available_width() - 4.0),
+                    )
+                    .changed()
+                {
+                    self.refresh_search();
+                }
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
-                    let count = self.filtered_cards().len();
+                    let count = self.search_hits.len();
                     ui.label(
                         RichText::new(format!("명함 {count}건"))
                             .family(bold_family())
@@ -832,22 +836,27 @@ impl VeridexApp {
                 ui.separator();
                 ui.add_space(6.0);
 
-                let filtered: Vec<BusinessCard> =
-                    self.filtered_cards().into_iter().cloned().collect();
+                let filtered = self.search_hits.clone();
                 if filtered.is_empty() {
                     ui.add_space(24.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("등록된 명함이 없습니다")
-                                .family(bold_family())
-                                .size(13.5)
-                                .color(p.text_secondary),
+                            RichText::new(if self.cards.is_empty() {
+                                "등록된 명함이 없습니다"
+                            } else {
+                                "검색 결과가 없습니다"
+                            })
+                            .family(bold_family())
+                            .size(13.5)
+                            .color(p.text_secondary),
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new(
-                                "[+ 새 명함 등록] 또는\n[샘플 명함 추가]로 시작해 보세요.",
-                            )
+                            RichText::new(if self.cards.is_empty() {
+                                "[+ 새 명함 등록] 또는\n[샘플 명함 추가]로 시작해 보세요."
+                            } else {
+                                "다른 키워드 또는 초성으로 검색해 보세요."
+                            })
                             .size(12.0)
                             .color(p.text_muted),
                         );
@@ -858,7 +867,9 @@ impl VeridexApp {
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for card in filtered {
+                        for hit in filtered {
+                            let card = hit.card;
+                            let matched_in_memo = hit.matched_in_memo;
                             let is_selected =
                                 self.selected_card_id.as_deref() == Some(card.id.as_str());
                             let bar_color =
@@ -931,16 +942,26 @@ impl VeridexApp {
                                             );
                                         }
                                         let imp = card.important_memo_count();
-                                        if imp > 0 {
+                                        if imp > 0 || matched_in_memo {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    ui.label(
-                                                        RichText::new(format!("★ 중요 {imp}"))
-                                                            .family(bold_family())
-                                                            .size(11.0)
-                                                            .color(p.important_border),
-                                                    );
+                                                    if imp > 0 {
+                                                        ui.label(
+                                                            RichText::new(format!("★ 중요 {imp}"))
+                                                                .family(bold_family())
+                                                                .size(11.0)
+                                                                .color(p.important_border),
+                                                        );
+                                                    }
+                                                    if matched_in_memo {
+                                                        ui.label(
+                                                            RichText::new("메모일치")
+                                                                .family(bold_family())
+                                                                .size(10.5)
+                                                                .color(p.accent_navy),
+                                                        );
+                                                    }
                                                 },
                                             );
                                         }
