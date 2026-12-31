@@ -5,7 +5,7 @@ use std::path::Path;
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 
-const DEFAULT_MAX_TEXTURES: usize = 120;
+const DEFAULT_MAX_TEXTURES: usize = 160;
 
 /// Bounded LRU cache storing decoded image assets as GPU `TextureHandle`s.
 pub struct TextureCache {

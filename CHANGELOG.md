@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.9.0] - 2026-12-31
+### 개선
+- 대용량(1,000+건) 명함 목록 가상화(`ScrollArea::show_rows`) 적용: 뷰포트에 보이는 행만 텍스처 로딩 및 렌더링
+- GPU `TextureCache` 상한을 160개로 확대하여 스크롤 체감 성능 향상
+- 1,200건 SQLite FTS5·초성·전화번호·복합 필터 통합 벤치마크 테스트 추가
+
 ## [0.8.2] - 2026-12-31
 ### 추가
 - 중복 명함 감지 및 비파괴 병합 엔진(`veridex-core/src/dedup.rs`) 추가

@@ -1293,11 +1293,14 @@ impl VeridexApp {
                     return;
                 }
 
+                let total_rows = filtered.len();
+                let row_height = 86.0_f32;
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for hit in filtered {
-                            let card = hit.card;
+                    .show_rows(ui, row_height, total_rows, |ui, row_range| {
+                        for row_idx in row_range {
+                            let hit = &filtered[row_idx];
+                            let card = &hit.card;
                             let matched_in_memo = hit.matched_in_memo;
                             let is_selected =
                                 self.selected_card_id.as_deref() == Some(card.id.as_str());
@@ -1321,13 +1324,14 @@ impl VeridexApp {
                                     border,
                                 ))
                                 .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(12, 10))
+                                .inner_margin(Margin::symmetric(12, 8))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
+                                    ui.set_height(64.0);
                                     let top_rect = ui.max_rect();
                                     let strip = egui::Rect::from_min_size(
-                                        egui::pos2(top_rect.left() - 12.0, top_rect.top() - 10.0),
-                                        Vec2::new(5.0, (top_rect.height() + 20.0).max(58.0)),
+                                        egui::pos2(top_rect.left() - 12.0, top_rect.top() - 8.0),
+                                        Vec2::new(5.0, top_rect.height() + 16.0),
                                     );
                                     ui.painter().rect_filled(
                                         strip,
@@ -1342,18 +1346,18 @@ impl VeridexApp {
                                     });
                                     render_dual_company_inline(
                                         ui,
-                                        &card,
+                                        card,
                                         logo_tex.as_ref(),
-                                        22.0,
+                                        20.0,
                                         12.0,
                                         p.text_secondary,
                                     );
-                                    ui.add_space(3.0);
+                                    ui.add_space(2.0);
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(card.profile.display_name())
                                                 .family(extrabold_family())
-                                                .size(14.5)
+                                                .size(14.0)
                                                 .color(p.text_primary),
                                         );
                                         if !card.profile.title.is_empty() {
@@ -1400,9 +1404,9 @@ impl VeridexApp {
                                 .interact(egui::Sense::click());
 
                             if resp.clicked() {
-                                self.selected_card_id = Some(card.id);
+                                self.selected_card_id = Some(card.id.clone());
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(4.0);
                         }
                     });
             });

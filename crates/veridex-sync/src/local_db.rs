@@ -948,4 +948,166 @@ mod tests {
             .unwrap();
         assert!(empty.is_empty());
     }
+
+    #[test]
+    fn search_benchmark_1200_cards_fts_choseong_and_filters() {
+        use std::time::Instant;
+        use veridex_core::ColorFamily;
+
+        let tmp = TempDir::new().unwrap();
+        let mut repo = LocalRepository::open(tmp.path()).unwrap();
+
+        // Bulk insert 1,200 cards cleanly using a single SQLite transaction
+        let total = 1_200usize;
+        let tx = repo.conn.transaction().unwrap();
+        for i in 0..total {
+            let is_needle = i == 777;
+            let mut card = BusinessCard::new(ContactProfile {
+                name: if is_needle {
+                    "홍길동".into()
+                } else {
+                    format!("담당자{i:04}")
+                },
+                company: if is_needle {
+                    "퀀텀리서치".into()
+                } else {
+                    format!("기업{:02}", i % 40)
+                },
+                title: "이사".into(),
+                mobiles: vec![format!("010-{:04}-{:04}", (i / 100) % 10000, i % 10000)],
+                emails: vec![format!("u{i}@corp.example")],
+                ..Default::default()
+            });
+            card.visual_theme.color_family = if is_needle {
+                ColorFamily::NavyBlue
+            } else {
+                ColorFamily::Monochrome
+            };
+            if is_needle {
+                card.add_memo(
+                    MemoFieldTag::Meeting,
+                    "취리히 서밋 초청 VIP 확인",
+                    true,
+                    "pc-windows",
+                );
+            }
+            let json = serde_json::to_string(&card).unwrap();
+            let digits = card_phone_digits_blob(&card);
+            let cho = card_choseong_blob(&card);
+            let cf = if is_needle { "navy_blue" } else { "monochrome" };
+            tx.execute(
+                r#"
+                INSERT INTO cards (
+                    id, name, company, department, title, primary_phone, primary_phone_digits,
+                    choseong_text, color_family, revision, created_at, updated_at, is_deleted,
+                    important_memo_count, memo_count, card_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15)
+                "#,
+                params![
+                    card.id,
+                    card.profile.name,
+                    card.profile.company,
+                    card.profile.department,
+                    card.profile.title,
+                    card.profile.primary_phone().unwrap_or(""),
+                    digits,
+                    cho,
+                    cf,
+                    card.revision as i64,
+                    card.created_at.to_rfc3339(),
+                    card.updated_at.to_rfc3339(),
+                    card.important_memo_count() as i64,
+                    card.active_memo_count() as i64,
+                    json,
+                ],
+            )
+            .unwrap();
+            if is_needle {
+                for m in &card.memos {
+                    tx.execute(
+                        "INSERT INTO memos (id, card_id, field_tag, content, is_important, is_deleted, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
+                        params![
+                            m.id,
+                            card.id,
+                            m.field_tag.label_ko(),
+                            m.content,
+                            if m.is_important { 1 } else { 0 },
+                            m.created_at.to_rfc3339(),
+                            m.updated_at.to_rfc3339(),
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
+            LocalRepository::index_card_fts(&tx, &card).unwrap();
+        }
+        tx.commit().unwrap();
+
+        let t0 = Instant::now();
+        let fts_hits = repo
+            .search_cards(
+                &SearchFilter {
+                    query: "취리히".into(),
+                    ..Default::default()
+                },
+                SortOrder::UpdatedDesc,
+            )
+            .unwrap();
+        let fts_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(fts_hits.len(), 1);
+        assert!(fts_hits[0].matched_in_memo);
+
+        let t1 = Instant::now();
+        let cho_hits = repo
+            .search_cards(
+                &SearchFilter {
+                    query: "ㅎㄱㄷ".into(),
+                    ..Default::default()
+                },
+                SortOrder::UpdatedDesc,
+            )
+            .unwrap();
+        let cho_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(cho_hits.len(), 1);
+        assert_eq!(cho_hits[0].card.profile.name, "홍길동");
+
+        let t2 = Instant::now();
+        let phone_hits = repo
+            .search_cards(
+                &SearchFilter {
+                    query: "01000070777".into(),
+                    ..Default::default()
+                },
+                SortOrder::UpdatedDesc,
+            )
+            .unwrap();
+        let phone_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(phone_hits.len(), 1);
+
+        let t3 = Instant::now();
+        let filter_hits = repo
+            .search_cards(
+                &SearchFilter {
+                    only_with_important_memos: true,
+                    memo_tag_filter: Some(MemoFieldTag::Meeting),
+                    color_family_filter: Some(ColorFamily::NavyBlue),
+                    ..Default::default()
+                },
+                SortOrder::UpdatedDesc,
+            )
+            .unwrap();
+        let filter_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(filter_hits.len(), 1);
+
+        println!(
+            "1200-card benchmark: fts={fts_ms:.2}ms cho={cho_ms:.2}ms phone={phone_ms:.2}ms filter={filter_ms:.2}ms"
+        );
+        assert!(fts_ms < 250.0, "FTS5 search too slow: {fts_ms:.2}ms");
+        assert!(cho_ms < 250.0, "Choseong search too slow: {cho_ms:.2}ms");
+        assert!(phone_ms < 250.0, "Phone search too slow: {phone_ms:.2}ms");
+        assert!(
+            filter_ms < 250.0,
+            "Filter search too slow: {filter_ms:.2}ms"
+        );
+    }
 }
