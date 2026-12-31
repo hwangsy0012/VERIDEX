@@ -4,6 +4,7 @@
 //! and conflict-free cross-platform merge logic.
 
 pub mod color;
+pub mod dedup;
 pub mod merge;
 pub mod model;
 pub mod search;
@@ -12,6 +13,7 @@ pub use color::{
     classify_color_family, classify_hex_family, contrast_ratio, format_hex_rgb, is_dark_hex,
     parse_hex_rgb, recommended_text_color, relative_luminance, ColorFamily,
 };
+pub use dedup::{find_duplicates, merge_duplicate_into, DuplicateMatch};
 pub use merge::{merge_cards, MergeOutcome};
 pub use model::{
     new_memo_id, new_uuid, BackgroundType, BusinessCard, CardAssets, CardMemo, CloudIndex,

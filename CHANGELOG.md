@@ -3,6 +3,13 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.8.2] - 2026-12-31
+### 추가
+- 중복 명함 감지 및 비파괴 병합 엔진(`veridex-core/src/dedup.rs`) 추가
+  - 정규화 전화번호(8자리 이상), 이메일(대소문자 무시), 성명+회사명 완전 일치 탐지
+  - 신규 저장 시 중복 감지 모달 제공 (`[기존 명함에 병합]` / `[별도 명함으로 저장]` / `[취소]`)
+- 전역 키보드 단축키 지원 (`Ctrl+N` 새 명함, `Ctrl+F` 검색 포커스, `Ctrl+S` 저장/동기화, `Ctrl+E` 편집, `Esc` 모달 닫기, `↑`/`↓` 목록 탐색)
+
 ## [0.8.1] - 2026-12-31
 ### 추가
 - 데이터 내보내기 및 전체 백업/복원 엔진(`veridex-sync/src/export.rs`) 추가

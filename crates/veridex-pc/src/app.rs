@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use tracing::{info, warn};
 use veridex_core::{
-    app_version, BusinessCard, ColorFamily, MemoFieldTag, SearchFilter, SortOrder, APP_NAME,
-    APP_SUBTITLE, APP_SUBTITLE_KO,
+    app_version, find_duplicates, merge_duplicate_into, BusinessCard, ColorFamily, DuplicateMatch,
+    MemoFieldTag, SearchFilter, SortOrder, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO,
 };
 use veridex_sync::{
     delete_secret, has_secret, load_secret, store_secret, LocalRepository, SearchHit, KEY_AI_API,
@@ -59,6 +59,8 @@ pub struct VeridexApp {
     toasts: ToastQueue,
     sync_status: SyncStatus,
     form_draft: Option<CardFormDraft>,
+    pending_duplicate: Option<(CardFormDraft, Vec<DuplicateMatch>)>,
+    focus_search_pending: bool,
     delete_confirm_id: Option<String>,
     viewer: Option<OriginalViewerState>,
     crop_inspector: Option<CropInspectorState>,
@@ -155,6 +157,8 @@ impl VeridexApp {
             toasts: ToastQueue::new(),
             sync_status: initial_sync_status,
             form_draft: None,
+            pending_duplicate: None,
+            focus_search_pending: false,
             delete_confirm_id: None,
             viewer: None,
             crop_inspector: None,
@@ -393,6 +397,14 @@ impl VeridexApp {
     }
 
     fn save_form_draft(&mut self, draft: CardFormDraft) {
+        self.save_form_draft_internal(draft, true);
+    }
+
+    fn save_form_draft_no_dedup(&mut self, draft: CardFormDraft) {
+        self.save_form_draft_internal(draft, false);
+    }
+
+    fn save_form_draft_internal(&mut self, draft: CardFormDraft, check_duplicates: bool) {
         if !draft.is_valid() {
             self.toasts.push(
                 ToastKind::Warning,
@@ -401,6 +413,14 @@ impl VeridexApp {
             return;
         }
         let is_new = draft.editing_id.is_none();
+        if check_duplicates && is_new {
+            let candidate = BusinessCard::new(draft.to_profile());
+            let dupes = find_duplicates(&candidate, &self.cards);
+            if !dupes.is_empty() {
+                self.pending_duplicate = Some((draft, dupes));
+                return;
+            }
+        }
         let mut card = if let Some(ref id) = draft.editing_id {
             match self.repo.get_card(id).ok().flatten() {
                 Some(mut existing) => {
@@ -717,12 +737,76 @@ impl VeridexApp {
                 }
             }
         }
-        // Ctrl+S quick sync (when no text input or form modal is focused)
-        let sync_pressed = !wants_kb
-            && self.form_draft.is_none()
-            && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S));
-        if sync_pressed {
-            self.trigger_sync();
+        // Global keyboard shortcuts
+        let (ctrl_n, ctrl_f, ctrl_e, esc, arrow_up, arrow_down, ctrl_s) = ctx.input(|i| {
+            (
+                i.modifiers.ctrl && i.key_pressed(egui::Key::N),
+                i.modifiers.ctrl && i.key_pressed(egui::Key::F),
+                i.modifiers.ctrl && i.key_pressed(egui::Key::E),
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.modifiers.ctrl && i.key_pressed(egui::Key::S),
+            )
+        });
+        if ctrl_n && self.form_draft.is_none() {
+            self.form_draft = Some(CardFormDraft::blank());
+        }
+        if ctrl_f {
+            self.focus_search_pending = true;
+        }
+        if ctrl_s {
+            if self.form_draft.is_some() {
+                if let Some(d) = self.form_draft.clone() {
+                    self.save_form_draft(d);
+                }
+            } else if !wants_kb {
+                self.trigger_sync();
+            }
+        }
+        let no_modal_open = self.form_draft.is_none()
+            && self.pending_duplicate.is_none()
+            && self.delete_confirm_id.is_none()
+            && self.viewer.is_none()
+            && self.crop_inspector.is_none()
+            && self.settings_modal.is_none()
+            && self.batch_modal.is_none();
+        if ctrl_e && !wants_kb && no_modal_open {
+            if let Some(ref sel_id) = self.selected_card_id {
+                if let Some(card) = self.cards.iter().find(|c| &c.id == sel_id) {
+                    self.form_draft = Some(CardFormDraft::from_card(card));
+                }
+            }
+        }
+        if (arrow_up || arrow_down) && !wants_kb && no_modal_open && !self.search_hits.is_empty() {
+            let cur_pos = self
+                .selected_card_id
+                .as_deref()
+                .and_then(|id| self.search_hits.iter().position(|h| h.card.id == id))
+                .unwrap_or(0);
+            let next_pos = if arrow_up {
+                cur_pos.saturating_sub(1)
+            } else {
+                (cur_pos + 1).min(self.search_hits.len() - 1)
+            };
+            self.selected_card_id = Some(self.search_hits[next_pos].card.id.clone());
+        }
+        if esc {
+            if self.pending_duplicate.is_some() {
+                self.pending_duplicate = None;
+            } else if self.delete_confirm_id.is_some() {
+                self.delete_confirm_id = None;
+            } else if self.crop_inspector.is_some() {
+                self.crop_inspector = None;
+            } else if self.viewer.is_some() {
+                self.viewer = None;
+            } else if self.settings_modal.is_some() {
+                self.settings_modal = None;
+            } else if self.batch_modal.is_some() {
+                self.batch_modal = None;
+            } else if self.form_draft.is_some() {
+                self.form_draft = None;
+            }
         }
         let _ = p;
     }
@@ -826,14 +910,14 @@ impl VeridexApp {
                 self.batch_modal = Some(modal);
             }
             BatchAction::SaveSingle { index, draft } => {
-                self.save_form_draft(*draft);
+                self.save_form_draft_no_dedup(*draft);
                 modal.mark_saved(index, true);
                 self.batch_modal = Some(modal);
             }
             BatchAction::SaveAllReady(list) => {
                 let mut count = 0usize;
                 for (index, draft) in list {
-                    self.save_form_draft(draft);
+                    self.save_form_draft_no_dedup(draft);
                     modal.mark_saved(index, false);
                     count += 1;
                 }
@@ -1021,13 +1105,18 @@ impl VeridexApp {
                     .stroke(Stroke::new(1.0_f32, p.border)),
             )
             .show(ctx, |ui| {
-                let mut filter_changed = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.search_filter.query)
-                            .hint_text("이름, 회사, 초성, 번호, 메모 검색...")
-                            .desired_width(ui.available_width() - 4.0),
-                    )
-                    .changed();
+                let search_id = egui::Id::new("veridex_search_input");
+                let search_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.search_filter.query)
+                        .id(search_id)
+                        .hint_text("이름, 회사, 초성, 번호, 메모 검색... (Ctrl+F)")
+                        .desired_width(ui.available_width() - 4.0),
+                );
+                if self.focus_search_pending {
+                    search_resp.request_focus();
+                    self.focus_search_pending = false;
+                }
+                let mut filter_changed = search_resp.changed();
                 ui.add_space(5.0);
 
                 // Multi-condition executive filter chips
@@ -2259,6 +2348,101 @@ impl VeridexApp {
         }
     }
 
+    fn render_duplicate_confirm(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some((draft, matches)) = self.pending_duplicate.clone() else {
+            return;
+        };
+        let Some(primary) = matches.first().cloned() else {
+            self.pending_duplicate = None;
+            return;
+        };
+        let mut choice = 0u8; // 0: keep, 1: merge, 2: save separate, 3: cancel
+        egui::Window::new("중복 명함 감지")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("동일하거나 유사한 기존 명함이 발견되었습니다.")
+                        .family(bold_family())
+                        .size(13.5)
+                        .color(p.text_primary),
+                );
+                ui.add_space(6.0);
+                for m in &matches {
+                    egui::Frame::new()
+                        .fill(p.surface_elevated)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {}",
+                                    m.existing_name, m.existing_company
+                                ))
+                                .family(bold_family())
+                                .size(12.5),
+                            );
+                            ui.label(
+                                RichText::new(m.reasons_ko.join(", "))
+                                    .size(11.5)
+                                    .color(p.important_border),
+                            );
+                        });
+                    ui.add_space(4.0);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let merge_btn = egui::Button::new(
+                        RichText::new("기존 명함에 병합")
+                            .family(bold_family())
+                            .color(Color32::WHITE),
+                    )
+                    .fill(p.accent_navy);
+                    if ui.add(merge_btn).clicked() {
+                        choice = 1;
+                    }
+                    if ui.button("별도 명함으로 저장").clicked() {
+                        choice = 2;
+                    }
+                    if ui.button("취소").clicked() {
+                        choice = 3;
+                    }
+                });
+            });
+
+        match choice {
+            1 => {
+                if let Ok(Some(existing)) = self.repo.get_card(&primary.existing_card_id) {
+                    let incoming = BusinessCard::new(draft.to_profile());
+                    let merged = merge_duplicate_into(&existing, &incoming, "pc-windows");
+                    if self.repo.upsert_card(&merged, true).is_ok() {
+                        self.textures.invalidate_card(&merged.id);
+                        self.selected_card_id = Some(merged.id);
+                        self.form_draft = None;
+                        self.reload_cards();
+                        self.toasts.push(
+                            ToastKind::Success,
+                            "기존 명함에 새 정보를 중복 없이 병합했습니다.",
+                        );
+                    }
+                }
+                self.pending_duplicate = None;
+            }
+            2 => {
+                self.pending_duplicate = None;
+                self.save_form_draft_no_dedup(draft);
+            }
+            3 => {
+                self.pending_duplicate = None;
+            }
+            _ => {}
+        }
+    }
+
     fn render_delete_confirm(&mut self, ctx: &egui::Context, p: Palette) {
         let Some(target_id) = self.delete_confirm_id.clone() else {
             return;
@@ -2383,6 +2567,7 @@ impl eframe::App for VeridexApp {
         self.render_viewer_modal(ctx, p);
         self.render_crop_inspector(ctx, p);
         self.render_settings_modal(ctx, p);
+        self.render_duplicate_confirm(ctx, p);
         self.render_delete_confirm(ctx, p);
         self.handle_file_drop_and_paste(ctx, p);
         self.render_toasts(ctx, p);
