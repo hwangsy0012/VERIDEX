@@ -1,7 +1,7 @@
-//! Multimodal AI Vision extractor (Gemini Vision & OpenAI-compatible) with hybrid local fallback.
+//! Multimodal AI Vision extractor (Google Gemini Helium & OpenAI-compatible) with hybrid local fallback.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use image::DynamicImage;
+use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::warn;
@@ -9,14 +9,33 @@ use veridex_core::{
     classify_hex_family, recommended_text_color, BackgroundType, ContactProfile, VisualTheme,
 };
 
-use crate::assets::detect_and_extract_assets;
+use crate::assets::{crop_norm_rect, detect_and_extract_assets};
 use crate::local_ocr::extract_local;
-use crate::ocr::{AiProviderConfig, AiProviderKind, ExtractionMode, ExtractionResult};
-use crate::preprocess::auto_rectify;
+use crate::ocr::{
+    AiProviderConfig, AiProviderKind, AiUsageStats, ExtractionMode, ExtractionResult,
+};
+use crate::preprocess::{auto_rectify, rotate_90};
+use crate::sheet::MAX_CARDS_PER_SHEET;
 use crate::theme::analyze_visual_theme;
 use crate::types::{NormRect, Result, VisionError};
 
-const EXTRACTION_PROMPT: &str = r##"Analyze this business card image and return STRICT JSON only (no markdown fences).
+const SINGLE_CARD_MAX_DIM: u32 = 1600;
+const SINGLE_CARD_JPEG_QUALITY: u8 = 90;
+const SHEET_MAX_DIM: u32 = 2200;
+const SHEET_JPEG_QUALITY: u8 = 88;
+const HTTP_TIMEOUT_SECS: u64 = 90;
+const MAX_RETRY_ATTEMPTS: usize = 3;
+
+const EXTRACTION_PROMPT: &str = r##"Analyze this business card image carefully and return STRICT JSON only (no markdown fences).
+Rules:
+- Transcribe printed text EXACTLY as visible, including stylized, brush calligraphy, low-contrast, or gradient-background Korean/English text.
+- Do NOT fabricate or guess digits/letters clipped off at the scan edge; transcribe only what is visibly printed.
+- If a Korean name also shows Hanja or English subtitle on the card, put the Hangul name in "name" and the Hanja/English subtitle in "name_sub".
+- Classify company/organization (including municipalities, ministries, provinces, public agencies, institutes, universities, corporations) into "company", division/team/office into "department", and rank/role/degree into "title".
+- Put 010/011/01x/+82-10 numbers in "mobiles", office/landline numbers in "phones", fax numbers in "faxes". Keep original formatting clean with hyphens.
+- Carefully verify email addresses and website URLs character-by-character (distinguish l/1/i and o/0).
+- Bounding boxes use [ymin, xmin, ymax, xmax] normalized in 0..1000 integers. Set logo_bbox or portrait_bbox to null if absent.
+
 Schema:
 {
   "name": "",
@@ -39,8 +58,52 @@ Schema:
   "primary_color": "#RRGGBB",
   "secondary_color": "#RRGGBB",
   "accent_color": "#RRGGBB"
+}"##;
+
+fn build_sheet_prompt(max_cards: usize) -> String {
+    format!(
+        r##"Detect EVERY distinct business card visible on this flatbed scan sheet (up to {max_cards} cards).
+Include white-on-white cards with faint borders, rounded-corner cards, tilted cards, 90-degree rotated cards, and cards partially clipped at the left/bottom/right scan edge. Ignore empty scanner margins, faint dust, or tiny smudges.
+
+For EACH detected card, return:
+- "card_bbox": [ymin, xmin, ymax, xmax] in 0..1000 integers on the FULL scan sheet image.
+- "rotation_deg": 0, 90, 180, or 270 (clockwise degrees needed to rotate that card upright for reading).
+- "logo_bbox" and "portrait_bbox": [ymin, xmin, ymax, xmax] in 0..1000 integers relative to that UPRIGHT individual card (or null if absent).
+- Transcribe all visible Korean/English text EXACTLY (including calligraphy names). Do NOT fabricate digits/text cut off at the scan edge.
+- Put Hangul name in "name" and Hanja/English subtitle in "name_sub" when present.
+- Separate "company", "department", "title", "mobiles", "phones", "faxes", "emails", "addresses", "websites".
+
+Return STRICT JSON only (no markdown fences) matching:
+{{
+  "cards": [
+    {{
+      "card_bbox": [0, 0, 100, 100],
+      "rotation_deg": 0,
+      "name": "",
+      "name_sub": "",
+      "company": "",
+      "company_sub": "",
+      "department": "",
+      "title": "",
+      "mobiles": [],
+      "phones": [],
+      "faxes": [],
+      "emails": [],
+      "addresses": [],
+      "websites": [],
+      "raw_ocr_text": "",
+      "logo_bbox": null,
+      "portrait_bbox": null,
+      "text_bboxes": [],
+      "background_type": "solid|gradient|pattern|texture",
+      "primary_color": "#RRGGBB",
+      "secondary_color": "#RRGGBB",
+      "accent_color": "#RRGGBB"
+    }}
+  ]
+}}"##
+    )
 }
-Bounding boxes use [ymin, xmin, ymax, xmax] normalized in 0..1000 integers."##;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -65,6 +128,43 @@ struct AiExtractionPayload {
     primary_color: Option<String>,
     secondary_color: Option<String>,
     accent_color: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct AiSheetCardPayload {
+    card_bbox: Option<[f32; 4]>,
+    rotation_deg: u16,
+    #[serde(flatten)]
+    card: AiExtractionPayload,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct AiSheetPayload {
+    cards: Vec<AiSheetCardPayload>,
+}
+
+/// A single business card detected and extracted from a multi-card scan sheet via AI Vision.
+#[derive(Debug, Clone)]
+pub struct SheetAiCardResult {
+    /// 1-based reading-order index inside the sheet.
+    pub index: usize,
+    /// Normalized axis-aligned bounds `[x, y, width, height]` in `0.0..=1.0` on the source sheet.
+    pub bounds: [f32; 4],
+    /// Clockwise rotation in degrees applied to orient this card upright (`0`, `90`, `180`, `270`).
+    pub rotation_deg: u16,
+    /// Full extraction result for this card (cropped at full resolution from the source sheet).
+    pub extraction: ExtractionResult,
+}
+
+/// Output produced by [`extract_sheet_with_ai`].
+#[derive(Debug, Clone)]
+pub struct SheetAiExtractionResult {
+    pub cards: Vec<SheetAiCardResult>,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub ai_usage: Option<AiUsageStats>,
 }
 
 /// Converts either `[ymin, xmin, ymax, xmax]` (0..1000) or `[ymin, xmin, ymax, xmax]` (0.0..1.0)
@@ -99,7 +199,40 @@ pub fn strip_markdown_fences(raw: &str) -> &str {
     }
 }
 
-/// Builds the Gemini `generateContent` JSON request body.
+/// Extracts the final non-thought text part and token usage metadata from a Gemini JSON response.
+pub fn extract_gemini_text_and_usage(val: &Value) -> Result<(String, Option<AiUsageStats>)> {
+    let parts = val["candidates"][0]["content"]["parts"]
+        .as_array()
+        .ok_or_else(|| VisionError::InvalidAiResponse("missing Gemini candidate parts".into()))?;
+
+    let mut chosen: Option<&str> = None;
+    for part in parts {
+        let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
+        if is_thought {
+            continue;
+        }
+        if let Some(text) = part.get("text").and_then(Value::as_str) {
+            if !text.trim().is_empty() {
+                chosen = Some(text);
+            }
+        }
+    }
+
+    let text = chosen
+        .ok_or_else(|| VisionError::InvalidAiResponse("missing Gemini non-thought text".into()))?
+        .to_string();
+
+    let usage = val.get("usageMetadata").map(|u| AiUsageStats {
+        prompt_tokens: u["promptTokenCount"].as_u64().unwrap_or(0),
+        candidates_tokens: u["candidatesTokenCount"].as_u64().unwrap_or(0),
+        thoughts_tokens: u["thoughtsTokenCount"].as_u64().unwrap_or(0),
+        total_tokens: u["totalTokenCount"].as_u64().unwrap_or(0),
+    });
+
+    Ok((text, usage))
+}
+
+/// Builds the Gemini `generateContent` JSON request body for a single business card image (JPEG).
 pub fn build_gemini_request_body(image_base64: &str) -> Value {
     json!({
         "contents": [{
@@ -107,7 +240,7 @@ pub fn build_gemini_request_body(image_base64: &str) -> Value {
                 { "text": EXTRACTION_PROMPT },
                 {
                     "inline_data": {
-                        "mime_type": "image/png",
+                        "mime_type": "image/jpeg",
                         "data": image_base64
                     }
                 }
@@ -115,7 +248,37 @@ pub fn build_gemini_request_body(image_base64: &str) -> Value {
         }],
         "generationConfig": {
             "temperature": 0.1,
-            "responseMimeType": "application/json"
+            "responseMimeType": "application/json",
+            "maxOutputTokens": 16384,
+            "thinkingConfig": {
+                "thinkingBudget": 1024
+            }
+        }
+    })
+}
+
+/// Builds the Gemini `generateContent` JSON request body for a multi-card flatbed scan sheet.
+pub fn build_gemini_sheet_request_body(image_base64: &str, max_cards: usize) -> Value {
+    let cap = max_cards.clamp(1, MAX_CARDS_PER_SHEET);
+    json!({
+        "contents": [{
+            "parts": [
+                { "text": build_sheet_prompt(cap) },
+                {
+                    "inline_data": {
+                        "mime_type": "image/jpeg",
+                        "data": image_base64
+                    }
+                }
+            ]
+        }],
+        "generationConfig": {
+            "temperature": 0.1,
+            "responseMimeType": "application/json",
+            "maxOutputTokens": 32768,
+            "thinkingConfig": {
+                "thinkingBudget": 2048
+            }
         }
     })
 }
@@ -132,7 +295,7 @@ pub fn build_openai_request_body(model: &str, image_base64: &str) -> Value {
                 {
                     "type": "image_url",
                     "image_url": {
-                        "url": format!("data:image/png;base64,{image_base64}")
+                        "url": format!("data:image/jpeg;base64,{image_base64}")
                     }
                 }
             ]
@@ -140,15 +303,31 @@ pub fn build_openai_request_body(model: &str, image_base64: &str) -> Value {
     })
 }
 
-/// Parses structured JSON text returned by either Gemini or OpenAI into a hybrid `ExtractionResult`.
-pub fn parse_ai_json_into_result(
-    rectified: &DynamicImage,
-    json_text: &str,
-) -> Result<ExtractionResult> {
-    let cleaned = strip_markdown_fences(json_text);
-    let payload: AiExtractionPayload = serde_json::from_str(cleaned)
-        .map_err(|e| VisionError::InvalidAiResponse(format!("{e}")))?;
+fn build_openai_sheet_request_body(model: &str, image_base64: &str, max_cards: usize) -> Value {
+    let cap = max_cards.clamp(1, MAX_CARDS_PER_SHEET);
+    json!({
+        "model": model,
+        "temperature": 0.1,
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": build_sheet_prompt(cap) },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:image/jpeg;base64,{image_base64}")
+                    }
+                }
+            ]
+        }]
+    })
+}
 
+fn payload_to_extraction_result(
+    rectified: &DynamicImage,
+    payload: AiExtractionPayload,
+    ai_usage: Option<AiUsageStats>,
+) -> ExtractionResult {
     let logo_bbox = payload.logo_bbox.and_then(parse_ai_bbox);
     let portrait_bbox = payload.portrait_bbox.and_then(parse_ai_bbox);
     let text_rects: Vec<NormRect> = payload
@@ -209,7 +388,7 @@ pub fn parse_ai_json_into_result(
     };
 
     let _ = VisualTheme::default();
-    Ok(ExtractionResult {
+    ExtractionResult {
         rectified_image: rectified.clone(),
         profile,
         visual_theme: local_theme,
@@ -221,31 +400,204 @@ pub fn parse_ai_json_into_result(
         ocr_lines: Vec::new(),
         used_ai: true,
         fallback_notice: None,
+        ai_usage,
+    }
+}
+
+/// Parses structured JSON text returned by either Gemini or OpenAI into a hybrid `ExtractionResult`.
+pub fn parse_ai_json_into_result(
+    rectified: &DynamicImage,
+    json_text: &str,
+) -> Result<ExtractionResult> {
+    let cleaned = strip_markdown_fences(json_text);
+    let payload: AiExtractionPayload = serde_json::from_str(cleaned)
+        .map_err(|e| VisionError::InvalidAiResponse(format!("{e}")))?;
+    Ok(payload_to_extraction_result(rectified, payload, None))
+}
+
+fn normalize_rotation_deg(raw: u16) -> u16 {
+    match raw {
+        45..=134 => 90,
+        135..=224 => 180,
+        225..=314 => 270,
+        _ => 0,
+    }
+}
+
+/// Parses a full-sheet AI Vision JSON response, crops each card at full resolution, applies
+/// upright rotation, and extracts local visual assets (logo, portrait, background, theme).
+pub fn parse_ai_sheet_json_into_result(
+    sheet_image: &DynamicImage,
+    json_text: &str,
+    max_cards: usize,
+    ai_usage: Option<AiUsageStats>,
+) -> Result<SheetAiExtractionResult> {
+    let cleaned = strip_markdown_fences(json_text);
+    let payload: AiSheetPayload = serde_json::from_str(cleaned)
+        .map_err(|e| VisionError::InvalidAiResponse(format!("{e}")))?;
+
+    let cap = max_cards.clamp(1, MAX_CARDS_PER_SHEET);
+    let mut valid_items: Vec<(NormRect, u16, AiExtractionPayload)> = payload
+        .cards
+        .into_iter()
+        .filter_map(|c| {
+            let rect = c.card_bbox.and_then(parse_ai_bbox)?;
+            if rect.area() < 0.008 || rect.area() > 0.92 {
+                return None;
+            }
+            Some((rect, normalize_rotation_deg(c.rotation_deg), c.card))
+        })
+        .collect();
+
+    valid_items.truncate(cap);
+
+    // Sort in reading order (top-to-bottom rows, left-to-right)
+    if valid_items.len() > 1 {
+        let mut heights: Vec<f32> = valid_items.iter().map(|(r, _, _)| r.h).collect();
+        heights.sort_by(|a, b| a.total_cmp(b));
+        let row_tol = heights[heights.len() / 2] * 0.45;
+        valid_items.sort_by(|(a, _, _), (b, _, _)| {
+            let acy = a.y + a.h * 0.5;
+            let bcy = b.y + b.h * 0.5;
+            acy.total_cmp(&bcy)
+        });
+        let mut start = 0usize;
+        while start < valid_items.len() {
+            let anchor_y = valid_items[start].0.y + valid_items[start].0.h * 0.5;
+            let mut end = start + 1;
+            while end < valid_items.len() {
+                let cy = valid_items[end].0.y + valid_items[end].0.h * 0.5;
+                if (cy - anchor_y).abs() <= row_tol {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            valid_items[start..end].sort_by(|(a, _, _), (b, _, _)| a.x.total_cmp(&b.x));
+            start = end;
+        }
+    }
+
+    let cards = valid_items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (rect, rot, card_payload))| {
+            let cropped = crop_norm_rect(sheet_image, rect);
+            let turns = match rot {
+                90 => 1,
+                180 => 2,
+                270 => 3,
+                _ => 0,
+            };
+            let upright = if turns == 0 {
+                cropped
+            } else {
+                rotate_90(&cropped, turns)
+            };
+            let extraction = payload_to_extraction_result(&upright, card_payload, None);
+            SheetAiCardResult {
+                index: idx + 1,
+                bounds: rect.to_bbox(),
+                rotation_deg: rot,
+                extraction,
+            }
+        })
+        .collect();
+
+    Ok(SheetAiExtractionResult {
+        cards,
+        source_width: sheet_image.width(),
+        source_height: sheet_image.height(),
+        ai_usage,
     })
 }
 
-fn encode_png_base64(img: &DynamicImage) -> Result<String> {
-    let mut cursor = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut cursor, image::ImageFormat::Png)
+fn encode_jpeg_base64(img: &DynamicImage, max_dim: u32, quality: u8) -> Result<String> {
+    let working = if img.width() > max_dim || img.height() > max_dim {
+        img.resize(max_dim, max_dim, FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    let rgb = working.to_rgb8();
+    let mut buf = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut buf, quality);
+    encoder
+        .encode_image(&rgb)
         .map_err(|e| VisionError::Image(e.to_string()))?;
-    Ok(BASE64.encode(cursor.into_inner()))
+    Ok(BASE64.encode(buf))
 }
 
-/// Calls the configured AI Vision API and fuses its JSON + bounding boxes with local high-res cropping.
-pub async fn extract_with_ai(
-    rectified: &DynamicImage,
+fn build_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .build()
+        .map_err(|e| VisionError::AiApi(e.to_string()))
+}
+
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
+}
+
+async fn post_json_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+    auth_header: (&'static str, String),
+    body: &Value,
+) -> Result<Value> {
+    let delays_ms = [1500u64, 3500u64];
+    let mut last_err = String::new();
+
+    for attempt in 0..MAX_RETRY_ATTEMPTS {
+        let resp_res = client
+            .post(url)
+            .header(auth_header.0, auth_header.1.as_str())
+            .json(body)
+            .send()
+            .await;
+
+        match resp_res {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    return resp
+                        .json()
+                        .await
+                        .map_err(|e| VisionError::AiApi(format!("응답 JSON 수신 실패: {e}")));
+                }
+                let detail = resp.text().await.unwrap_or_default();
+                let snippet: String = detail.chars().take(180).collect();
+                last_err = format!("HTTP {status}: {snippet}");
+                if !is_retryable_status(status) || attempt + 1 >= MAX_RETRY_ATTEMPTS {
+                    return Err(VisionError::AiApi(last_err));
+                }
+            }
+            Err(err) => {
+                last_err = format!("네트워크 오류: {err}");
+                if attempt + 1 >= MAX_RETRY_ATTEMPTS {
+                    return Err(VisionError::AiApi(last_err));
+                }
+            }
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(
+            delays_ms[attempt.min(delays_ms.len() - 1)],
+        ))
+        .await;
+    }
+
+    Err(VisionError::AiApi(last_err))
+}
+
+async fn call_vision_api(
     config: &AiProviderConfig,
     api_key: &str,
-) -> Result<ExtractionResult> {
+    gemini_body: &Value,
+    openai_body: &Value,
+) -> Result<(String, Option<AiUsageStats>)> {
     if api_key.trim().is_empty() {
         return Err(VisionError::AiApi("API 키가 설정되지 않았습니다.".into()));
     }
-    let img_b64 = encode_png_base64(rectified)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| VisionError::AiApi(e.to_string()))?;
-
+    let client = build_http_client()?;
     let endpoint = config.endpoint.trim_end_matches('/');
     let model = if config.model.trim().is_empty() {
         config.provider.default_model()
@@ -253,58 +605,75 @@ pub async fn extract_with_ai(
         config.model.trim()
     };
 
-    let text_json = match config.provider {
+    match config.provider {
         AiProviderKind::Gemini => {
             let url = format!("{endpoint}/models/{model}:generateContent");
-            let body = build_gemini_request_body(&img_b64);
-            let resp = client
-                .post(&url)
-                .query(&[("key", api_key.trim())])
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| VisionError::AiApi(e.to_string()))?;
-            let status = resp.status();
-            let val: Value = resp
-                .json()
-                .await
-                .map_err(|e| VisionError::AiApi(e.to_string()))?;
-            if !status.is_success() {
-                return Err(VisionError::AiApi(format!("HTTP {status}")));
-            }
-            val["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .ok_or_else(|| {
-                    VisionError::InvalidAiResponse("missing Gemini candidate text".into())
-                })?
-                .to_string()
+            let val = post_json_with_retry(
+                &client,
+                &url,
+                ("x-goog-api-key", api_key.trim().to_string()),
+                gemini_body,
+            )
+            .await?;
+            extract_gemini_text_and_usage(&val)
         }
         AiProviderKind::OpenAiCompatible => {
             let url = format!("{endpoint}/chat/completions");
-            let body = build_openai_request_body(model, &img_b64);
-            let resp = client
-                .post(&url)
-                .bearer_auth(api_key.trim())
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| VisionError::AiApi(e.to_string()))?;
-            let status = resp.status();
-            let val: Value = resp
-                .json()
-                .await
-                .map_err(|e| VisionError::AiApi(e.to_string()))?;
-            if !status.is_success() {
-                return Err(VisionError::AiApi(format!("HTTP {status}")));
-            }
-            val["choices"][0]["message"]["content"]
+            let val = post_json_with_retry(
+                &client,
+                &url,
+                ("Authorization", format!("Bearer {}", api_key.trim())),
+                openai_body,
+            )
+            .await?;
+            let text = val["choices"][0]["message"]["content"]
                 .as_str()
                 .ok_or_else(|| VisionError::InvalidAiResponse("missing OpenAI choice text".into()))?
-                .to_string()
+                .to_string();
+            Ok((text, None))
         }
-    };
+    }
+}
 
-    parse_ai_json_into_result(rectified, &text_json)
+/// Calls the configured AI Vision API on a single card image and fuses its JSON + bounding boxes
+/// with local high-res logo/portrait/background extraction.
+pub async fn extract_with_ai(
+    rectified: &DynamicImage,
+    config: &AiProviderConfig,
+    api_key: &str,
+) -> Result<ExtractionResult> {
+    let img_b64 = encode_jpeg_base64(rectified, SINGLE_CARD_MAX_DIM, SINGLE_CARD_JPEG_QUALITY)?;
+    let model = if config.model.trim().is_empty() {
+        config.provider.default_model()
+    } else {
+        config.model.trim()
+    };
+    let gemini_body = build_gemini_request_body(&img_b64);
+    let openai_body = build_openai_request_body(model, &img_b64);
+    let (text_json, usage) = call_vision_api(config, api_key, &gemini_body, &openai_body).await?;
+    let mut res = parse_ai_json_into_result(rectified, &text_json)?;
+    res.ai_usage = usage;
+    Ok(res)
+}
+
+/// Detects and extracts up to `max_cards` (capped at `MAX_CARDS_PER_SHEET` = 12) business cards
+/// from a full flatbed scan sheet in a single multimodal AI Vision call.
+pub async fn extract_sheet_with_ai(
+    sheet_image: &DynamicImage,
+    max_cards: usize,
+    config: &AiProviderConfig,
+    api_key: &str,
+) -> Result<SheetAiExtractionResult> {
+    let img_b64 = encode_jpeg_base64(sheet_image, SHEET_MAX_DIM, SHEET_JPEG_QUALITY)?;
+    let model = if config.model.trim().is_empty() {
+        config.provider.default_model()
+    } else {
+        config.model.trim()
+    };
+    let gemini_body = build_gemini_sheet_request_body(&img_b64, max_cards);
+    let openai_body = build_openai_sheet_request_body(model, &img_b64, max_cards);
+    let (text_json, usage) = call_vision_api(config, api_key, &gemini_body, &openai_body).await?;
+    parse_ai_sheet_json_into_result(sheet_image, &text_json, max_cards, usage)
 }
 
 /// Unified dual-mode extraction orchestrator with automatic fallback to Local OCR/Vision.
@@ -338,6 +707,14 @@ pub async fn extract_business_card(
 mod tests {
     use super::*;
     use crate::assets::generate_sample_artwork;
+
+    #[test]
+    fn default_config_uses_gemini_helium_with_local_fallback() {
+        let cfg = AiProviderConfig::default();
+        assert_eq!(cfg.mode, ExtractionMode::AiWithLocalFallback);
+        assert_eq!(cfg.provider, AiProviderKind::Gemini);
+        assert_eq!(cfg.model, "gemini-helium");
+    }
 
     #[test]
     fn parses_gemini_1000_scale_bbox_and_markdown_fence() {
@@ -374,11 +751,83 @@ mod tests {
     }
 
     #[test]
+    fn extract_gemini_text_skips_thought_parts() {
+        let val = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "text": "Let me analyze the image carefully...", "thought": true },
+                        { "text": "{\"name\":\"김철수\",\"company\":\"테스트\"}" }
+                    ]
+                }
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 512,
+                "candidatesTokenCount": 88,
+                "thoughtsTokenCount": 140,
+                "totalTokenCount": 740
+            }
+        });
+        let (text, usage) = extract_gemini_text_and_usage(&val).expect("extract text and usage");
+        assert_eq!(text, "{\"name\":\"김철수\",\"company\":\"테스트\"}");
+        let u = usage.expect("usage present");
+        assert_eq!(u.prompt_tokens, 512);
+        assert_eq!(u.candidates_tokens, 88);
+        assert_eq!(u.thoughts_tokens, 140);
+        assert_eq!(u.total_tokens, 740);
+    }
+
+    #[test]
+    fn parses_multi_card_sheet_ai_json_and_rotates_sideways_card() {
+        let sheet = DynamicImage::new_rgba8(1000, 1000);
+        let raw = r##"{
+  "cards": [
+    {
+      "card_bbox": [50, 520, 450, 740],
+      "rotation_deg": 90,
+      "name": "이영희",
+      "company": "샘플테크",
+      "mobiles": ["010-2222-3333"]
+    },
+    {
+      "card_bbox": [50, 40, 260, 460],
+      "rotation_deg": 0,
+      "name": "박민수",
+      "company": "테스트랩",
+      "mobiles": ["010-1111-2222"]
+    }
+  ]
+}"##;
+        let res = parse_ai_sheet_json_into_result(&sheet, raw, MAX_CARDS_PER_SHEET, None)
+            .expect("parse sheet json");
+        assert_eq!(res.cards.len(), 2);
+        // Reading order: left card (박민수) first, right card (이영희) second
+        assert_eq!(res.cards[0].index, 1);
+        assert_eq!(res.cards[0].extraction.profile.name, "박민수");
+        assert_eq!(res.cards[1].index, 2);
+        assert_eq!(res.cards[1].extraction.profile.name, "이영희");
+        assert_eq!(res.cards[1].rotation_deg, 90);
+        // Sideways 220x400 card rotated 90 deg becomes 400x220 landscape
+        assert_eq!(res.cards[1].extraction.rectified_image.width(), 400);
+        assert_eq!(res.cards[1].extraction.rectified_image.height(), 220);
+    }
+
+    #[test]
     fn builds_valid_provider_payloads() {
         let g = build_gemini_request_body("ABCD");
         assert_eq!(
             g["generationConfig"]["responseMimeType"],
             "application/json"
+        );
+        assert_eq!(
+            g["contents"][0]["parts"][1]["inline_data"]["mime_type"],
+            "image/jpeg"
+        );
+        let gs = build_gemini_sheet_request_body("ABCD", 12);
+        assert_eq!(gs["generationConfig"]["maxOutputTokens"], 32768);
+        assert_eq!(
+            gs["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            2048
         );
         let o = build_openai_request_body("gpt-4o-mini", "ABCD");
         assert_eq!(o["model"], "gpt-4o-mini");

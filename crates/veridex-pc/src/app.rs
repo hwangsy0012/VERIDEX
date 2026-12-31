@@ -721,6 +721,56 @@ impl VeridexApp {
                         self.dispatch_batch_item(jid, ni, img);
                     }
                 }
+                BackgroundEvent::SheetAiDone {
+                    job_id,
+                    label,
+                    source_image,
+                    result,
+                } => {
+                    let mut fallback_dispatch = None;
+                    if let Some(modal) = self.batch_modal.as_mut() {
+                        if modal.job_id == job_id {
+                            match result {
+                                Ok(sheet_res) if !sheet_res.cards.is_empty() => {
+                                    let count = modal.apply_ai_sheet_result(
+                                        &label,
+                                        &source_image,
+                                        sheet_res,
+                                    );
+                                    self.toasts.push(
+                                        ToastKind::Success,
+                                        format!("'{label}' AI 시트 분할·추출 완료 ({count}장)"),
+                                    );
+                                }
+                                Ok(_) => {
+                                    modal.splitting_sheet_ai = false;
+                                    modal.add_sheet_image(&label, *source_image);
+                                    if let Some((ni, img)) = modal.next_pending_dispatch() {
+                                        fallback_dispatch = Some((job_id, ni, img));
+                                    }
+                                    self.toasts.push(
+                                        ToastKind::Warning,
+                                        "AI 시트 결과가 비어 있어 로컬 분할로 자동 전환했습니다.",
+                                    );
+                                }
+                                Err(err) => {
+                                    modal.splitting_sheet_ai = false;
+                                    modal.add_sheet_image(&label, *source_image);
+                                    if let Some((ni, img)) = modal.next_pending_dispatch() {
+                                        fallback_dispatch = Some((job_id, ni, img));
+                                    }
+                                    self.toasts.push(
+                                        ToastKind::Warning,
+                                        format!("AI 시트 분할 실패로 로컬 분할로 자동 전환: {err}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some((jid, ni, img)) = fallback_dispatch {
+                        self.dispatch_batch_item(jid, ni, img);
+                    }
+                }
                 BackgroundEvent::SyncFinished(res) => {
                     self.syncing = false;
                     match res {
@@ -1071,6 +1121,21 @@ impl VeridexApp {
                 image,
             } => {
                 self.dispatch_batch_item(job_id, index, *image);
+                self.batch_modal = Some(modal);
+            }
+            BatchAction::StartAiSheetSplit {
+                job_id,
+                label,
+                image,
+            } => {
+                let api_key = load_secret(KEY_AI_API);
+                self.async_bus.send(BackgroundCommand::ExtractSheetAi {
+                    job_id,
+                    label,
+                    image,
+                    config: self.ai_config.clone(),
+                    api_key,
+                });
                 self.batch_modal = Some(modal);
             }
             BatchAction::RotateAndReextract {

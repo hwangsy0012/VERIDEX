@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use image::DynamicImage;
 use veridex_vision::{
-    detect_sheet_cards, render_sheet_preview, rotate_90, ExtractionResult, MAX_CARDS_PER_SHEET,
+    detect_sheet_cards, render_sheet_preview, rotate_90, DetectedSheetCard, ExtractionResult,
+    NormRect, Point2f, SheetAiExtractionResult, MAX_CARDS_PER_SHEET,
 };
 
 use crate::fonts::bold_family;
@@ -63,6 +64,11 @@ pub enum BatchAction {
         index: usize,
         image: Box<DynamicImage>,
     },
+    StartAiSheetSplit {
+        job_id: u64,
+        label: String,
+        image: Box<DynamicImage>,
+    },
     RotateAndReextract {
         job_id: u64,
         index: usize,
@@ -83,6 +89,7 @@ pub struct BatchModalState {
     pub extracting_index: Option<usize>,
     pub cancelled: bool,
     pub auto_split_sheets: bool,
+    pub splitting_sheet_ai: bool,
     pub sheet_preview: Option<DynamicImage>,
     pub show_sheet_preview: bool,
     pub last_split_notice: Option<String>,
@@ -97,6 +104,7 @@ impl BatchModalState {
             extracting_index: None,
             cancelled: false,
             auto_split_sheets: true,
+            splitting_sheet_ai: false,
             sheet_preview: None,
             show_sheet_preview: false,
             last_split_notice: None,
@@ -242,6 +250,63 @@ impl BatchModalState {
         item.status = BatchItemStatus::Ready;
     }
 
+    /// Populates already-extracted cards from a single full-sheet AI Vision response.
+    pub fn apply_ai_sheet_result(
+        &mut self,
+        label: &str,
+        source_image: &DynamicImage,
+        res: SheetAiExtractionResult,
+    ) -> usize {
+        self.splitting_sheet_ai = false;
+        let preview_cards: Vec<DetectedSheetCard> = res
+            .cards
+            .iter()
+            .map(|c| {
+                let x0 = c.bounds[0] * source_image.width() as f32;
+                let y0 = c.bounds[1] * source_image.height() as f32;
+                let x1 = (c.bounds[0] + c.bounds[2]) * source_image.width() as f32;
+                let y1 = (c.bounds[1] + c.bounds[3]) * source_image.height() as f32;
+                DetectedSheetCard {
+                    index: c.index,
+                    quad: [
+                        Point2f::new(x0, y0),
+                        Point2f::new(x1, y0),
+                        Point2f::new(x1, y1),
+                        Point2f::new(x0, y1),
+                    ],
+                    bounds: c.bounds,
+                    confidence: 1.0,
+                    image: c.extraction.rectified_image.clone(),
+                }
+            })
+            .collect();
+        self.sheet_preview = Some(render_sheet_preview(source_image, &preview_cards));
+        self.show_sheet_preview = false;
+
+        let count = res.cards.len();
+        self.last_split_notice = Some(format!(
+            "'{label}'에서 Gemini Helium AI로 명함 {count}장을 한 번에 분할·추출했습니다."
+        ));
+        let start_idx = self.items.len();
+        for card in res.cards {
+            let item = BatchItem {
+                file_name: format!("{label} #{:02}", card.index),
+                path: None,
+                source_image: Some(card.extraction.rectified_image.clone()),
+                status: BatchItemStatus::Pending,
+                draft: None,
+            };
+            let idx = self.items.len();
+            self.items.push(item);
+            let _ = NormRect::default();
+            self.apply_extraction_result(idx, card.extraction);
+        }
+        if count > 0 {
+            self.selected_index = start_idx;
+        }
+        count
+    }
+
     pub fn mark_saved(&mut self, index: usize, advance: bool) {
         if let Some(item) = self.items.get_mut(index) {
             item.status = BatchItemStatus::Saved;
@@ -306,12 +371,49 @@ impl BatchModalState {
             .open(&mut keep_open)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let sheet_btn = egui::Button::new(
-                        RichText::new("스캔 시트 분할 (최대 12장)...")
+                    let ai_sheet_btn = egui::Button::new(
+                        RichText::new("AI 시트 정밀 분할 (Helium)...")
                             .family(bold_family())
                             .color(Color32::WHITE),
                     )
                     .fill(p.accent_navy);
+                    if ui
+                        .add_enabled(!self.splitting_sheet_ai, ai_sheet_btn)
+                        .on_hover_text(
+                            "Google Gemini Helium API 1회 호출로 스캔 시트(최대 12장)의 모든 명함을 검출·회전·추출합니다 (오류 시 로컬 분할로 자동 폴백)",
+                        )
+                        .clicked()
+                    {
+                        if let Some(file) = rfd::FileDialog::new()
+                            .set_title("AI 정밀 분할할 다중 명함 스캔 시트 선택")
+                            .add_filter(
+                                "이미지",
+                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+                            )
+                            .pick_file()
+                        {
+                            if let Ok(img) = veridex_vision::load_image_file(&file) {
+                                let label = file
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "sheet.tif".into());
+                                self.cancelled = false;
+                                self.splitting_sheet_ai = true;
+                                self.last_split_notice =
+                                    Some(format!("'{label}' AI 시트 정밀 분할·추출 요청 중..."));
+                                action = BatchAction::StartAiSheetSplit {
+                                    job_id: self.job_id,
+                                    label,
+                                    image: Box::new(img),
+                                };
+                            }
+                        }
+                    }
+                    let sheet_btn = egui::Button::new(
+                        RichText::new("로컬 시트 분할 (최대 12장)...")
+                            .family(bold_family())
+                            .color(p.text_primary),
+                    );
                     if ui
                         .add(sheet_btn)
                         .on_hover_text(

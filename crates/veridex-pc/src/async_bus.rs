@@ -9,7 +9,10 @@ use veridex_sync::{
     authorize_interactive, load_secret, refresh_access_token, sync_with_remote, GoogleDriveClient,
     LocalFolderRemoteStorage, LocalRepository, RemoteBackend, SyncReport, KEY_GDRIVE_CLIENT_SECRET,
 };
-use veridex_vision::{extract_business_card, AiProviderConfig, ExtractionResult};
+use veridex_vision::{
+    extract_business_card, extract_sheet_with_ai, AiProviderConfig, ExtractionResult,
+    SheetAiExtractionResult, MAX_CARDS_PER_SHEET,
+};
 
 use crate::settings_modal::{SyncMode, SyncSettings};
 
@@ -29,6 +32,13 @@ pub enum BackgroundCommand {
     ExtractBatchItem {
         job_id: u64,
         index: usize,
+        image: Box<DynamicImage>,
+        config: AiProviderConfig,
+        api_key: Option<String>,
+    },
+    ExtractSheetAi {
+        job_id: u64,
+        label: String,
         image: Box<DynamicImage>,
         config: AiProviderConfig,
         api_key: Option<String>,
@@ -54,6 +64,12 @@ pub enum BackgroundEvent {
         job_id: u64,
         index: usize,
         result: Box<ExtractionResult>,
+    },
+    SheetAiDone {
+        job_id: u64,
+        label: String,
+        source_image: Box<DynamicImage>,
+        result: Result<SheetAiExtractionResult, String>,
     },
     SyncFinished(Result<(SyncReport, Option<String>), String>),
     GoogleDriveConnected {
@@ -137,6 +153,33 @@ impl AsyncBus {
                                 job_id,
                                 index,
                                 result: Box::new(res),
+                            });
+                            ctx_clone.request_repaint();
+                        });
+                    }
+                    BackgroundCommand::ExtractSheetAi {
+                        job_id,
+                        label,
+                        image,
+                        config,
+                        api_key,
+                    } => {
+                        let tx = event_tx.clone();
+                        let ctx_clone = ctx.clone();
+                        handle.spawn(async move {
+                            let res = match api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                                Some(key) => {
+                                    extract_sheet_with_ai(&image, MAX_CARDS_PER_SHEET, &config, key)
+                                        .await
+                                        .map_err(|e| e.to_string())
+                                }
+                                None => Err("AI API 키가 등록되어 있지 않습니다.".to_string()),
+                            };
+                            let _ = tx.send(BackgroundEvent::SheetAiDone {
+                                job_id,
+                                label,
+                                source_image: image,
+                                result: res,
                             });
                             ctx_clone.request_repaint();
                         });

@@ -3,6 +3,21 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.2.1] - 2026-12-31
+### 추가 및 개선
+- **Google Gemini Helium 기본 온라인 AI 모드 적용** (`veridex-vision/src/ocr.rs`, `ai_ocr.rs`)
+  - 기본 추출 모드를 **듀얼 모드 (`Google Gemini Helium` 우선 + 로컬 자동 폴백)** 로 전환 (`default_model = "gemini-helium"`)
+  - API 키 미등록·네트워크 오류·오프라인 환경에서는 기존 로컬 OCR/비전 엔진으로 즉시 투명 폴백
+  - 인증 키를 URL 쿼리 대신 **`x-goog-api-key` HTTP 헤더**로 안전하게 전송하고, JPEG 리사이즈 인코딩·재시도 백오프(최대 3회, 90초 타임아웃) 적용
+  - Gemini 사고(thinking) 모델 응답의 `thought` 파트를 분리해 순수 JSON만 파싱하며, `thinkingConfig.thinkingBudget`(`1024` / 시트 `2048`) 및 충분한 `maxOutputTokens`(`16384` / 시트 `32768`)로 응답 절단을 방지
+  - 토큰 사용량 통계(`AiUsageStats`: prompt / candidates / thoughts / total) 구조체 추가
+- **단일 API 호출 기반 다중 명함 AI 시트 정밀 분할·추출** (`extract_sheet_with_ai`)
+  - 평판 스캔 시트(최대 12장)를 Gemini Vision 1회 호출로 검출·개별 회전(`0/90/180/270°`)·인적사항/로고/인물사진/배경 테마까지 동시 추출
+  - 일괄 등록 모달에 **`[AI 시트 정밀 분할 (Helium)...]`** 버튼 추가(실패 시 로컬 시트 분할로 자동 전환)
+- **설정 및 온보딩 UI 개선** (`settings_modal.rs`, `onboarding.rs`)
+  - Gemini 모델 프리셋 버튼(`gemini-helium (기본)`, `gemini-4-helium`, `gemini-2.5-flash`) 추가 및 온보딩 2단계 안내 문구 갱신
+- `releases/v1.2.1/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.2.0] - 2026-12-31
 ### 개선 및 추가
 - **Windows 네이티브 스캐너 이미지(TIFF 등) 호환성 확대** (`veridex-vision/src/io.rs`)

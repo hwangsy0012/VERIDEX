@@ -1,12 +1,12 @@
-# VERIDEX (베리덱스) v1.2.0 사용자 가이드
+# VERIDEX (베리덱스) v1.2.1 사용자 가이드
 
 > **Executive Business Card & Relationship Index** *(프로페셔널 명함·인물 기록 원장)*
 
 ---
 
 ## 1. 빠른 시작 (설치 버전 / 포터블 버전)
-- **설치 버전 (`VERIDEX-v1.2.0-windows-x64-setup.exe`)**: 관리자 권한 없이 `%LOCALAPPDATA%\Programs\VERIDEX`에 설치되며, 바탕화면·시작 메뉴 바로가기 및 `uninstall.exe`(Windows 앱 목록 제거 지원)를 자동 구성합니다.
-- **포터블 버전 (`VERIDEX-v1.2.0-windows-x64-portable.zip`)**: 원하는 폴더나 USB에 압축을 풀고 `veridex.exe`를 실행합니다. 동봉된 `portable.flag` 파일이 있으면 상단에 `PORTABLE` 배지가 표시되며 모든 DB와 이미지가 실행 파일 옆 `.\data\` 폴더에 저장됩니다.
+- **설치 버전 (`VERIDEX-v1.2.1-windows-x64-setup.exe`)**: 관리자 권한 없이 `%LOCALAPPDATA%\Programs\VERIDEX`에 설치되며, 바탕화면·시작 메뉴 바로가기 및 `uninstall.exe`(Windows 앱 목록 제거 지원)를 자동 구성합니다.
+- **포터블 버전 (`VERIDEX-v1.2.1-windows-x64-portable.zip`)**: 원하는 폴더나 USB에 압축을 풀고 `veridex.exe`를 실행합니다. 동봉된 `portable.flag` 파일이 있으면 상단에 `PORTABLE` 배지가 표시되며 모든 DB와 이미지가 실행 파일 옆 `.\data\` 폴더에 저장됩니다.
 - 첫 실행 시 **3단계 시작 가이드(온보딩)**가 표시되며, 원하지 않으면 **건너뛰기**를 누를 수 있습니다. 언제든 **설정 → 테마 및 관리 → 시작 가이드 다시 보기**로 다시 열 수 있습니다.
 - 설치 버전 기본 데이터 경로: `%LOCALAPPDATA%\Veridex\VERIDEX\data` (환경변수 `VERIDEX_DATA_DIR` 지정 시 최우선 적용).
 
@@ -23,8 +23,8 @@
 5. **중복 감지**: 신규 등록 시 전화번호(8자리 이상), 이메일, 성명+회사명이 일치하는 기존 명함이 있으면 **기존 명함에 병합 / 별도 명함으로 저장 / 취소**를 선택할 수 있습니다.
 
 ## 3. 듀얼 모드 OCR 및 이미지 추출
-- **로컬 모드 (기본, 오프라인)**: Windows 내장 `Windows.Media.Ocr`(한국어/영문) + 순수 Rust 비전 파이프라인으로 인적사항, 회사 로고, 인물 사진, 바탕색/그라데이션/패턴 배경(`background.png`)을 추출합니다.
-- **AI 하이브리드 모드**: **설정 → 추출 / AI**에서 Gemini Vision 또는 OpenAI 호환 엔드포인트와 API 키를 입력합니다. API 키는 **Windows 자격 증명 관리자**에 안전하게 암호화 저장되며, 네트워크/키 오류 시 자동으로 로컬 모드로 폴백됩니다.
+- **AI 하이브리드 모드 (기본 권장, Google Gemini Helium)**: 기본 모델은 **`gemini-helium`**이며, **설정 → 추출 / AI**에서 Google AI Studio API 키를 등록하면(Windows 자격 증명 관리자 암호화 저장) 단건·다중 시트 모두 고정밀 AI 비전 추출이 동작합니다. 일괄 등록 창의 **`[AI 시트 정밀 분할 (Helium)...]`** 버튼은 1회 호출로 시트 내 최대 12장 검출·자동 회전·추출을 완료하며, API 키 미등록·오프라인·오류 시 자동으로 로컬 모드로 폴백됩니다.
+- **로컬 모드 (오프라인 폴백)**: Windows 내장 `Windows.Media.Ocr`(한국어/영문) + 순수 Rust 비전 파이프라인으로 인적사항, 회사 로고, 인물 사진, 바탕색/그라데이션/패턴 배경(`background.png`)을 추출합니다.
 - **영역 보정**: 상세 화면 `[영역 보정]`에서 로고·사진 수동 크롭, 투명 로고 배경 제거, 자동 원근 보정, 배경 재추출, 스포이드 색상 추출을 수행할 수 있습니다.
 
 ## 4. 양면 원본 저장, 외국어 신상명세 토글 및 누적 메모

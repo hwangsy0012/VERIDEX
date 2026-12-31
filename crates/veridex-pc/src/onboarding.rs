@@ -105,22 +105,22 @@ impl OnboardingState {
                                 ui.add_space(8.0);
                                 ui.radio_value(
                                     &mut self.extraction_mode,
-                                    ExtractionMode::LocalOnly,
-                                    ExtractionMode::LocalOnly.label_ko(),
+                                    ExtractionMode::AiWithLocalFallback,
+                                    ExtractionMode::AiWithLocalFallback.label_ko(),
                                 );
                                 ui.label(
-                                    RichText::new("   외부 API 키 없이 Windows 내장 OCR과 로컬 비전 엔진으로 즉시 오프라인 동작합니다.")
+                                    RichText::new("   기본 권장: 설정 → 추출 / AI 탭에 Google API 키를 등록하면 Gemini Helium이 고정밀 분류하며, 키 미등록·오프라인 시 로컬 OCR로 자동 폴백됩니다.")
                                         .size(11.5)
                                         .color(p.text_muted),
                                 );
                                 ui.add_space(8.0);
                                 ui.radio_value(
                                     &mut self.extraction_mode,
-                                    ExtractionMode::AiWithLocalFallback,
-                                    ExtractionMode::AiWithLocalFallback.label_ko(),
+                                    ExtractionMode::LocalOnly,
+                                    ExtractionMode::LocalOnly.label_ko(),
                                 );
                                 ui.label(
-                                    RichText::new("   설정 → 추출 / AI 탭에 API 키를 등록하면 복잡한 디자인 명함도 고정밀 분류합니다.")
+                                    RichText::new("   외부 API 키 없이 Windows 내장 OCR과 로컬 비전 엔진으로만 오프라인 동작합니다.")
                                         .size(11.5)
                                         .color(p.text_muted),
                                 );

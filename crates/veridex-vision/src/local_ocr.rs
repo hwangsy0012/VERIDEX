@@ -355,6 +355,7 @@ pub fn extract_local(raw_image: &DynamicImage) -> ExtractionResult {
         ocr_lines,
         used_ai: false,
         fallback_notice,
+        ai_usage: None,
     }
 }
 

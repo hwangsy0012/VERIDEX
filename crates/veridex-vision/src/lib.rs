@@ -13,8 +13,10 @@ pub mod theme;
 pub mod types;
 
 pub use ai_ocr::{
-    build_gemini_request_body, build_openai_request_body, extract_business_card, extract_with_ai,
-    parse_ai_bbox, parse_ai_json_into_result, strip_markdown_fences,
+    build_gemini_request_body, build_gemini_sheet_request_body, build_openai_request_body,
+    extract_business_card, extract_gemini_text_and_usage, extract_sheet_with_ai, extract_with_ai,
+    parse_ai_bbox, parse_ai_json_into_result, parse_ai_sheet_json_into_result,
+    strip_markdown_fences, SheetAiCardResult, SheetAiExtractionResult,
 };
 pub use assets::{
     crop_norm_rect, detect_and_extract_assets, generate_sample_artwork, make_transparent_logo,
@@ -24,7 +26,8 @@ pub use background::extract_background_texture;
 pub use io::{load_image_bytes, load_image_file};
 pub use local_ocr::{extract_local, run_local_ocr};
 pub use ocr::{
-    AiProviderConfig, AiProviderKind, ExtractionMode, ExtractionResult, OcrLine, OcrWord,
+    AiProviderConfig, AiProviderKind, AiUsageStats, ExtractionMode, ExtractionResult, OcrLine,
+    OcrWord,
 };
 pub use parser::{parse_ocr_lines, parse_raw_text};
 pub use preprocess::{

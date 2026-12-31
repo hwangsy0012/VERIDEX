@@ -26,9 +26,9 @@ pub struct OcrLine {
 #[serde(rename_all = "snake_case")]
 pub enum ExtractionMode {
     /// Offline-only local Windows OCR + Rust vision extraction.
-    #[default]
     LocalOnly,
     /// Dual mode: tries AI Vision API first, transparently falling back to local OCR on failure.
+    #[default]
     AiWithLocalFallback,
 }
 
@@ -36,7 +36,7 @@ impl ExtractionMode {
     pub fn label_ko(self) -> &'static str {
         match self {
             Self::LocalOnly => "로컬 OCR / 비전 전용 (오프라인)",
-            Self::AiWithLocalFallback => "듀얼 모드 (AI 고정밀 우선 + 로컬 자동 폴백)",
+            Self::AiWithLocalFallback => "듀얼 모드 (Google Gemini Helium 우선 + 로컬 자동 폴백)",
         }
     }
 }
@@ -60,7 +60,7 @@ impl AiProviderKind {
 
     pub fn default_model(self) -> &'static str {
         match self {
-            Self::Gemini => "gemini-2.5-flash",
+            Self::Gemini => "gemini-helium",
             Self::OpenAiCompatible => "gpt-4o-mini",
         }
     }
@@ -86,12 +86,21 @@ pub struct AiProviderConfig {
 impl Default for AiProviderConfig {
     fn default() -> Self {
         Self {
-            mode: ExtractionMode::LocalOnly,
+            mode: ExtractionMode::AiWithLocalFallback,
             provider: AiProviderKind::Gemini,
             model: AiProviderKind::Gemini.default_model().to_string(),
             endpoint: AiProviderKind::Gemini.default_endpoint().to_string(),
         }
     }
+}
+
+/// Token usage metadata returned by multimodal AI Vision APIs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiUsageStats {
+    pub prompt_tokens: u64,
+    pub candidates_tokens: u64,
+    pub thoughts_tokens: u64,
+    pub total_tokens: u64,
 }
 
 /// Complete output of running the VERIDEX extraction pipeline on a business card photo.
@@ -108,4 +117,5 @@ pub struct ExtractionResult {
     pub ocr_lines: Vec<OcrLine>,
     pub used_ai: bool,
     pub fallback_notice: Option<String>,
+    pub ai_usage: Option<AiUsageStats>,
 }

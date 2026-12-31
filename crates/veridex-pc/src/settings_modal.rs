@@ -226,6 +226,21 @@ impl SettingsModalState {
                                 .desired_width(390.0),
                         );
                     });
+                    if self.ai_config.provider == AiProviderKind::Gemini {
+                        ui.horizontal(|ui| {
+                            ui.add_space(80.0);
+                            for (preset, label) in [
+                                ("gemini-helium", "gemini-helium (기본)"),
+                                ("gemini-4-helium", "gemini-4-helium"),
+                                ("gemini-2.5-flash", "gemini-2.5-flash"),
+                            ] {
+                                let active = self.ai_config.model.trim() == preset;
+                                if ui.selectable_label(active, label).clicked() {
+                                    self.ai_config.model = preset.to_string();
+                                }
+                            }
+                        });
+                    }
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [76.0, 20.0],
