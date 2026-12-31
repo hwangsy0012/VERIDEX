@@ -3,6 +3,11 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.7.1] - 2026-12-31
+### Added
+- Unified `RemoteBackend` (`GoogleDrive` / `LocalFolder`) in `veridex-sync/src/remote.rs` implementing standard `<TargetFolder>/index.json` + `cards/<uuid>/{card.json, *.png}` upload/download with SHA-256 skip-unchanged asset optimization.
+- Async integration test verifying full PC upload and clean Mobile hydration of JSON and all 4 extracted images.
+
 ## [0.7.0] - 2026-12-31
 ### Added
 - Google OAuth 2.0 Desktop Loopback PKCE authentication (`veridex-sync/src/oauth.rs`) using S256 challenge, ephemeral `tiny_http` callback server, and OS keyring refresh-token storage.
