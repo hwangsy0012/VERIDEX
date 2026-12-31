@@ -2,6 +2,7 @@
 
 mod app;
 mod async_bus;
+mod crop_editor;
 mod fonts;
 mod form_modal;
 mod samples;

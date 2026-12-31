@@ -1,11 +1,22 @@
-//! Realistic executive sample cards for exploring VERIDEX UI on first run.
+//! Realistic executive sample cards + procedural logo/pattern/portrait artwork.
 
 use veridex_core::{
     BackgroundType, BusinessCard, ColorFamily, ContactProfile, MemoFieldTag, VisualTheme,
 };
+use veridex_vision::generate_sample_artwork;
 
-/// Creates 3 diverse executive business cards demonstrating colors, roles, and bold important memos.
-pub fn build_sample_cards() -> Vec<BusinessCard> {
+use crate::textures::encode_png;
+
+pub struct GeneratedSample {
+    pub card: BusinessCard,
+    pub original_png: Option<Vec<u8>>,
+    pub logo_png: Option<Vec<u8>>,
+    pub portrait_png: Option<Vec<u8>>,
+    pub background_png: Option<Vec<u8>>,
+}
+
+/// Creates 3 diverse executive business cards with real procedural logos, backgrounds, and a portrait.
+pub fn build_sample_cards() -> Vec<GeneratedSample> {
     let mut c1 = BusinessCard::new(ContactProfile {
         name: "홍길동".into(),
         name_sub: "Hong Gil-dong".into(),
@@ -23,13 +34,13 @@ pub fn build_sample_cards() -> Vec<BusinessCard> {
         ..Default::default()
     });
     c1.visual_theme = VisualTheme {
-        background_type: BackgroundType::Solid,
+        background_type: BackgroundType::Pattern,
         primary_color: "#1B2E4B".into(),
         secondary_color: "#2C4872".into(),
         accent_color: "#C59A3D".into(),
         recommended_text_color: "#F8FAFC".into(),
         gradient_angle_deg: 135.0,
-        overlay_opacity: 0.20,
+        overlay_opacity: 0.22,
         color_family: ColorFamily::NavyBlue,
     };
     c1.add_memo(
@@ -68,12 +79,12 @@ pub fn build_sample_cards() -> Vec<BusinessCard> {
     });
     c2.visual_theme = VisualTheme {
         background_type: BackgroundType::Pattern,
-        primary_color: "#F5F2EB".into(),
+        primary_color: "#F5F1E9".into(),
         secondary_color: "#E4DCCB".into(),
         accent_color: "#8B5E34".into(),
         recommended_text_color: "#0F172A".into(),
         gradient_angle_deg: 120.0,
-        overlay_opacity: 0.30,
+        overlay_opacity: 0.28,
         color_family: ColorFamily::GoldWarm,
     };
     c2.add_memo(
@@ -106,7 +117,7 @@ pub fn build_sample_cards() -> Vec<BusinessCard> {
         accent_color: "#D4AF37".into(),
         recommended_text_color: "#F8FAFC".into(),
         gradient_angle_deg: 145.0,
-        overlay_opacity: 0.22,
+        overlay_opacity: 0.20,
         color_family: ColorFamily::GreenTeal,
     };
     c3.add_memo(
@@ -116,5 +127,34 @@ pub fn build_sample_cards() -> Vec<BusinessCard> {
         "pc-windows",
     );
 
-    vec![c1, c2, c3]
+    [c1, c2, c3]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mut card)| {
+            let art = generate_sample_artwork(idx);
+            let original_png = encode_png(&art.original);
+            let logo_png = encode_png(&art.logo);
+            let portrait_png = art.portrait.as_ref().and_then(encode_png);
+            let background_png = encode_png(&art.background);
+            if original_png.is_some() {
+                card.assets.original_front = Some("original.png".into());
+            }
+            if logo_png.is_some() {
+                card.assets.logo = Some("logo.png".into());
+            }
+            if portrait_png.is_some() {
+                card.assets.portrait = Some("portrait.png".into());
+            }
+            if background_png.is_some() {
+                card.assets.background = Some("background.png".into());
+            }
+            GeneratedSample {
+                card,
+                original_png,
+                logo_png,
+                portrait_png,
+                background_png,
+            }
+        })
+        .collect()
 }

@@ -3,6 +3,11 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.2.3] - 2026-12-31
+### Added
+- Interactive Graphic & Region Crop Inspector (`crop_editor.rs`) with drag-to-crop logo/portrait boxes, optional ΔE background-to-alpha logo transparency, one-click auto perspective rectification, background re-extraction, and pixel eyedropper color picker.
+- Upgraded built-in sample cards (`samples.rs`) to generate real procedural `original.png`, `logo.png`, `portrait.png`, and patterned `background.png` assets.
+
 ## [0.2.2] - 2026-12-31
 ### Added
 - Pure-Rust inward-marching diffusion mask-inpainting background extractor (`background.rs`) generating clean `background.png` textures preserving stripes, gradients, and motifs.

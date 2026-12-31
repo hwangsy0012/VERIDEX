@@ -11,6 +11,7 @@ use veridex_core::{
 use veridex_sync::LocalRepository;
 
 use crate::async_bus::{AsyncBus, BackgroundCommand, BackgroundEvent};
+use crate::crop_editor::{CropInspectorAction, CropInspectorState};
 use crate::fonts::{bold_family, configure_korean_fonts, extrabold_family};
 use crate::form_modal::{
     pick_image_file, render_extra_fields_editor, render_multi_field, CardFormDraft,
@@ -54,6 +55,7 @@ pub struct VeridexApp {
     form_draft: Option<CardFormDraft>,
     delete_confirm_id: Option<String>,
     viewer: Option<OriginalViewerState>,
+    crop_inspector: Option<CropInspectorState>,
     started_at: Instant,
     auto_exit_after: Option<Duration>,
     frames_rendered: u64,
@@ -101,6 +103,7 @@ impl VeridexApp {
             form_draft: None,
             delete_confirm_id: None,
             viewer: None,
+            crop_inspector: None,
             started_at: Instant::now(),
             auto_exit_after,
             frames_rendered: 0,
@@ -132,16 +135,148 @@ impl VeridexApp {
     fn load_sample_cards(&mut self) {
         let samples = build_sample_cards();
         let mut added = 0usize;
-        for card in samples {
-            if self.repo.upsert_card(&card, true).is_ok() {
+        for sample in samples {
+            let id = sample.card.id.clone();
+            if let Some(bytes) = sample.original_png.as_deref() {
+                let _ = self.repo.save_asset(&id, "original.png", bytes);
+            }
+            if let Some(bytes) = sample.logo_png.as_deref() {
+                let _ = self.repo.save_asset(&id, "logo.png", bytes);
+            }
+            if let Some(bytes) = sample.portrait_png.as_deref() {
+                let _ = self.repo.save_asset(&id, "portrait.png", bytes);
+            }
+            if let Some(bytes) = sample.background_png.as_deref() {
+                let _ = self.repo.save_asset(&id, "background.png", bytes);
+            }
+            if self.repo.upsert_card(&sample.card, true).is_ok() {
+                self.textures.invalidate_card(&id);
                 added += 1;
             }
         }
         self.reload_cards();
         self.toasts.push(
             ToastKind::Success,
-            format!("샘플 명함 {added}건을 추가했습니다."),
+            format!("샘플 명함 {added}건(로고·배경·사진 포함)을 추가했습니다."),
         );
+    }
+
+    fn open_crop_inspector(&mut self, card: &BusinessCard) {
+        let Some(front_name) = card.assets.original_front.as_deref() else {
+            self.toasts
+                .push(ToastKind::Info, "보정할 원본 앞면 이미지가 없습니다.");
+            return;
+        };
+        let Some(original) = self
+            .repo
+            .asset_path(&card.id, front_name)
+            .and_then(|p| image::open(p).ok())
+        else {
+            self.toasts
+                .push(ToastKind::Warning, "원본 이미지를 불러올 수 없습니다.");
+            return;
+        };
+        let logo = card
+            .assets
+            .logo
+            .as_deref()
+            .and_then(|f| self.repo.asset_path(&card.id, f))
+            .and_then(|p| image::open(p).ok());
+        let portrait = card
+            .assets
+            .portrait
+            .as_deref()
+            .and_then(|f| self.repo.asset_path(&card.id, f))
+            .and_then(|p| image::open(p).ok());
+        let background = card
+            .assets
+            .background
+            .as_deref()
+            .and_then(|f| self.repo.asset_path(&card.id, f))
+            .and_then(|p| image::open(p).ok());
+        self.crop_inspector = Some(CropInspectorState::open(
+            card, original, logo, portrait, background,
+        ));
+    }
+
+    fn render_crop_inspector(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(mut inspector) = self.crop_inspector.take() else {
+            return;
+        };
+        match inspector.render(ctx, &mut self.textures, p) {
+            CropInspectorAction::None => {
+                self.crop_inspector = Some(inspector);
+            }
+            CropInspectorAction::Close => {}
+            CropInspectorAction::Apply(payload) => {
+                let crate::crop_editor::CropApplyPayload {
+                    card_id,
+                    original,
+                    logo,
+                    portrait,
+                    background,
+                    logo_bbox,
+                    portrait_bbox,
+                    theme,
+                } = *payload;
+                if let Ok(Some(mut card)) = self.repo.get_card(&card_id) {
+                    if let Some(bytes) = encode_png(&original) {
+                        if self
+                            .repo
+                            .save_asset(&card_id, "original.png", &bytes)
+                            .is_ok()
+                        {
+                            card.assets.original_front = Some("original.png".into());
+                        }
+                    }
+                    if let Some(l) = logo {
+                        if let Some(bytes) = encode_png(&l) {
+                            if self.repo.save_asset(&card_id, "logo.png", &bytes).is_ok() {
+                                card.assets.logo = Some("logo.png".into());
+                            }
+                        }
+                    } else {
+                        let _ = self.repo.assets().remove_asset(&card_id, "logo.png");
+                        card.assets.logo = None;
+                    }
+                    if let Some(pt) = portrait {
+                        if let Some(bytes) = encode_png(&pt) {
+                            if self
+                                .repo
+                                .save_asset(&card_id, "portrait.png", &bytes)
+                                .is_ok()
+                            {
+                                card.assets.portrait = Some("portrait.png".into());
+                            }
+                        }
+                    } else {
+                        let _ = self.repo.assets().remove_asset(&card_id, "portrait.png");
+                        card.assets.portrait = None;
+                    }
+                    if let Some(bytes) = encode_png(&background) {
+                        if self
+                            .repo
+                            .save_asset(&card_id, "background.png", &bytes)
+                            .is_ok()
+                        {
+                            card.assets.background = Some("background.png".into());
+                        }
+                    }
+                    card.assets.crop_regions.logo_bbox = logo_bbox.map(|r| r.to_bbox());
+                    card.assets.crop_regions.portrait_bbox = portrait_bbox.map(|r| r.to_bbox());
+                    card.visual_theme = theme;
+                    card.visual_theme.refresh_derived();
+                    card.touch("pc-windows");
+                    let _ = self.repo.upsert_card(&card, true);
+                    self.textures.invalidate_card(&card_id);
+                    self.reload_cards();
+                    self.toasts.push(
+                        ToastKind::Success,
+                        "로고·사진·배경 및 테마 보정 결과를 저장했습니다.",
+                    );
+                }
+            }
+        }
     }
 
     fn save_form_draft(&mut self, draft: CardFormDraft) {
@@ -841,6 +976,16 @@ impl VeridexApp {
                                                 self.form_draft =
                                                     Some(CardFormDraft::from_card(&card));
                                             }
+                                            if card.assets.original_front.is_some()
+                                                && ui
+                                                    .button("영역 보정")
+                                                    .on_hover_text(
+                                                        "로고·인물사진 크롭, 원근 보정, 바탕색 스포이드",
+                                                    )
+                                                    .clicked()
+                                            {
+                                                self.open_crop_inspector(&card);
+                                            }
                                             if (card.assets.original_front.is_some()
                                                 || card.assets.original_back.is_some())
                                                 && ui
@@ -1404,6 +1549,7 @@ impl eframe::App for VeridexApp {
         self.render_detail_panel(ctx, p);
         self.render_form_modal(ctx, p);
         self.render_viewer_modal(ctx, p);
+        self.render_crop_inspector(ctx, p);
         self.render_delete_confirm(ctx, p);
         self.handle_file_drop_and_paste(ctx, p);
         self.render_toasts(ctx, p);
