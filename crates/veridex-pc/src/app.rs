@@ -8,7 +8,10 @@ use tracing::{info, warn};
 use veridex_core::{
     app_version, parse_hex_rgb, BusinessCard, SortOrder, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO,
 };
-use veridex_sync::LocalRepository;
+use veridex_sync::{
+    delete_secret, has_secret, load_secret, store_secret, LocalRepository, KEY_AI_API,
+};
+use veridex_vision::AiProviderConfig;
 
 use crate::async_bus::{AsyncBus, BackgroundCommand, BackgroundEvent};
 use crate::crop_editor::{CropInspectorAction, CropInspectorState};
@@ -17,6 +20,7 @@ use crate::form_modal::{
     pick_image_file, render_extra_fields_editor, render_multi_field, CardFormDraft,
 };
 use crate::samples::build_sample_cards;
+use crate::settings_modal::{SettingsAction, SettingsModalState};
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
 use crate::textures::{card_asset_key, encode_png, TextureCache};
 use crate::theme::{apply_executive_theme, Palette, ThemeMode};
@@ -56,6 +60,10 @@ pub struct VeridexApp {
     delete_confirm_id: Option<String>,
     viewer: Option<OriginalViewerState>,
     crop_inspector: Option<CropInspectorState>,
+    settings_modal: Option<SettingsModalState>,
+    ai_config: AiProviderConfig,
+    auto_extract_on_import: bool,
+    extracting: bool,
     started_at: Instant,
     auto_exit_after: Option<Duration>,
     frames_rendered: u64,
@@ -89,6 +97,19 @@ impl VeridexApp {
             "VERIDEX initialized"
         );
 
+        let ai_config: AiProviderConfig = repo
+            .get_setting("ai_config_json")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let auto_extract_on_import = repo
+            .get_setting("auto_extract_on_import")
+            .ok()
+            .flatten()
+            .map(|v| v != "false")
+            .unwrap_or(true);
+
         Self {
             repo,
             async_bus,
@@ -104,6 +125,10 @@ impl VeridexApp {
             delete_confirm_id: None,
             viewer: None,
             crop_inspector: None,
+            settings_modal: None,
+            ai_config,
+            auto_extract_on_import,
+            extracting: false,
             started_at: Instant::now(),
             auto_exit_after,
             frames_rendered: 0,
@@ -328,6 +353,37 @@ impl VeridexApp {
                 }
             }
         }
+        if let Some(ref logo) = draft.extracted_logo {
+            if let Some(bytes) = encode_png(logo) {
+                if self.repo.save_asset(&card.id, "logo.png", &bytes).is_ok() {
+                    card.assets.logo = Some("logo.png".into());
+                }
+            }
+        }
+        if let Some(ref portrait) = draft.extracted_portrait {
+            if let Some(bytes) = encode_png(portrait) {
+                if self
+                    .repo
+                    .save_asset(&card.id, "portrait.png", &bytes)
+                    .is_ok()
+                {
+                    card.assets.portrait = Some("portrait.png".into());
+                }
+            }
+        }
+        if let Some(ref bg) = draft.extracted_background {
+            if let Some(bytes) = encode_png(bg) {
+                if self
+                    .repo
+                    .save_asset(&card.id, "background.png", &bytes)
+                    .is_ok()
+                {
+                    card.assets.background = Some("background.png".into());
+                }
+            }
+        }
+        card.assets.crop_regions.logo_bbox = draft.logo_bbox;
+        card.assets.crop_regions.portrait_bbox = draft.portrait_bbox;
 
         let card_id = card.id.clone();
         match self.repo.upsert_card(&card, true) {
@@ -352,10 +408,93 @@ impl VeridexApp {
         }
     }
 
+    fn trigger_extraction(&mut self, img: image::DynamicImage) {
+        if self.extracting {
+            return;
+        }
+        self.extracting = true;
+        let api_key = load_secret(KEY_AI_API);
+        self.async_bus.send(BackgroundCommand::ExtractCard {
+            image: Box::new(img),
+            config: self.ai_config.clone(),
+            api_key,
+        });
+        self.toasts.push(
+            ToastKind::Info,
+            "OCR 및 로고·사진·배경 추출을 시작했습니다...",
+        );
+    }
+
     fn process_events(&mut self) {
         for ev in self.async_bus.try_recv_all() {
             match ev {
                 BackgroundEvent::Pong => info!("Async worker bus responded to ping"),
+                BackgroundEvent::ExtractionDone(res) => {
+                    self.extracting = false;
+                    let mut draft = self.form_draft.take().unwrap_or_else(CardFormDraft::blank);
+                    draft.front_image = Some(res.rectified_image);
+                    if !res.profile.name.is_empty() {
+                        draft.name = res.profile.name;
+                    }
+                    if !res.profile.name_sub.is_empty() {
+                        draft.name_sub = res.profile.name_sub;
+                    }
+                    if !res.profile.company.is_empty() {
+                        draft.company = res.profile.company;
+                    }
+                    if !res.profile.company_sub.is_empty() {
+                        draft.company_sub = res.profile.company_sub;
+                    }
+                    if !res.profile.department.is_empty() {
+                        draft.department = res.profile.department;
+                    }
+                    if !res.profile.title.is_empty() {
+                        draft.title = res.profile.title;
+                    }
+                    if !res.profile.mobiles.is_empty() {
+                        draft.mobiles = res.profile.mobiles;
+                    }
+                    if !res.profile.phones.is_empty() {
+                        draft.phones = res.profile.phones;
+                    }
+                    if !res.profile.faxes.is_empty() {
+                        draft.faxes = res.profile.faxes;
+                    }
+                    if !res.profile.emails.is_empty() {
+                        draft.emails = res.profile.emails;
+                    }
+                    if !res.profile.addresses.is_empty() {
+                        draft.addresses = res.profile.addresses;
+                    }
+                    if !res.profile.websites.is_empty() {
+                        draft.websites = res.profile.websites;
+                    }
+                    if !res.profile.raw_ocr_text.is_empty() {
+                        draft.raw_ocr_text = res.profile.raw_ocr_text;
+                    }
+                    draft.visual_theme = res.visual_theme;
+                    draft.extracted_logo = res.logo;
+                    draft.extracted_portrait = res.portrait;
+                    draft.extracted_background = Some(res.background);
+                    draft.logo_bbox = res.logo_bbox.map(|r| r.to_bbox());
+                    draft.portrait_bbox = res.portrait_bbox.map(|r| r.to_bbox());
+                    self.textures.remove("draft::front");
+                    self.textures.remove("draft::logo");
+                    self.textures.remove("draft::portrait");
+                    self.form_draft = Some(draft);
+
+                    if let Some(notice) = res.fallback_notice {
+                        self.toasts.push(ToastKind::Warning, notice);
+                    } else if res.used_ai {
+                        self.toasts.push(
+                            ToastKind::Success,
+                            "AI 고정밀 추출(인적사항·로고·배경) 완료!",
+                        );
+                    } else {
+                        self.toasts
+                            .push(ToastKind::Success, "로컬 OCR 및 로고·배경 추출 완료!");
+                    }
+                }
                 BackgroundEvent::StatusMessage(msg) => self.toasts.push(ToastKind::Info, msg),
             }
         }
@@ -452,9 +591,12 @@ impl VeridexApp {
     fn open_draft_with_image(&mut self, img: image::DynamicImage, notice: &str) {
         self.textures.remove("draft::front");
         let mut draft = self.form_draft.take().unwrap_or_else(CardFormDraft::blank);
-        draft.front_image = Some(img);
+        draft.front_image = Some(img.clone());
         self.form_draft = Some(draft);
         self.toasts.push(ToastKind::Success, notice);
+        if self.auto_extract_on_import {
+            self.trigger_extraction(img);
+        }
     }
 
     fn copy_text(&mut self, label: &str, text: &str) {
@@ -593,6 +735,17 @@ impl VeridexApp {
                     ui.label(RichText::new(APP_SUBTITLE).size(11.5).color(p.text_muted));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("설정")
+                            .on_hover_text("OCR 모드, AI API 키, 테마 설정")
+                            .clicked()
+                        {
+                            self.settings_modal = Some(SettingsModalState::open(
+                                self.ai_config.clone(),
+                                has_secret(KEY_AI_API),
+                                self.auto_extract_on_import,
+                            ));
+                        }
                         if ui.button(self.theme_mode.label()).clicked() {
                             self.theme_mode = self.theme_mode.toggle();
                             apply_executive_theme(ctx, self.theme_mode);
@@ -1300,6 +1453,8 @@ impl VeridexApp {
         let mut keep_open = true;
         let mut save_clicked = false;
 
+        let mut trigger_extract_img: Option<image::DynamicImage> = None;
+
         egui::Window::new(title)
             .collapsible(false)
             .resizable(true)
@@ -1311,6 +1466,9 @@ impl VeridexApp {
                     ui.horizontal(|ui| {
                         if ui.button("앞면 이미지 불러오기...").clicked() {
                             if let Some(img) = pick_image_file("명함 앞면 이미지 선택") {
+                                if self.auto_extract_on_import {
+                                    trigger_extract_img = Some(img.clone());
+                                }
                                 draft.front_image = Some(img);
                                 self.textures.remove("draft::front");
                             }
@@ -1321,15 +1479,51 @@ impl VeridexApp {
                                 self.textures.remove("draft::back");
                             }
                         }
+                        if let Some(ref front) = draft.front_image {
+                            if self.extracting {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new("분석 중...").size(12.0).color(p.accent_navy),
+                                );
+                            } else if ui
+                                .button("자동 추출 (OCR·로고·배경)")
+                                .on_hover_text(
+                                    "설정된 OCR/AI 모드로 인적사항과 그래픽을 추출합니다",
+                                )
+                                .clicked()
+                            {
+                                trigger_extract_img = Some(front.clone());
+                            }
+                        }
                     });
                     if let Some(ref front) = draft.front_image {
                         ui.add_space(6.0);
-                        let tex = self.textures.put_image(ctx, "draft::front", front);
-                        ui.add(
-                            egui::Image::new(&tex)
-                                .max_size(Vec2::new(280.0, 160.0))
-                                .corner_radius(CornerRadius::same(6)),
-                        );
+                        ui.horizontal(|ui| {
+                            let tex = self.textures.put_image(ctx, "draft::front", front);
+                            ui.add(
+                                egui::Image::new(&tex)
+                                    .max_size(Vec2::new(280.0, 160.0))
+                                    .corner_radius(CornerRadius::same(6)),
+                            );
+                            if let Some(ref logo) = draft.extracted_logo {
+                                let ltex = self.textures.put_image(ctx, "draft::logo", logo);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("추출 로고").size(10.5).color(p.text_muted),
+                                    );
+                                    ui.add(egui::Image::new(&ltex).max_size(Vec2::new(80.0, 64.0)));
+                                });
+                            }
+                            if let Some(ref pt) = draft.extracted_portrait {
+                                let ptex = self.textures.put_image(ctx, "draft::portrait", pt);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("추출 사진").size(10.5).color(p.text_muted),
+                                    );
+                                    ui.add(egui::Image::new(&ptex).max_size(Vec2::new(64.0, 80.0)));
+                                });
+                            }
+                        });
                     }
                     ui.add_space(10.0);
                     ui.separator();
@@ -1422,9 +1616,66 @@ impl VeridexApp {
             self.save_form_draft(draft);
         } else if keep_open {
             self.form_draft = Some(draft);
+            if let Some(img) = trigger_extract_img {
+                self.trigger_extraction(img);
+            }
         } else {
             self.textures.remove("draft::front");
             self.textures.remove("draft::back");
+            self.textures.remove("draft::logo");
+            self.textures.remove("draft::portrait");
+        }
+    }
+
+    fn render_settings_modal(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(mut modal) = self.settings_modal.take() else {
+            return;
+        };
+        match modal.render(ctx, self.theme_mode, p) {
+            SettingsAction::None => {
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::Close => {}
+            SettingsAction::ToggleTheme => {
+                self.theme_mode = self.theme_mode.toggle();
+                apply_executive_theme(ctx, self.theme_mode);
+                let mode_str = match self.theme_mode {
+                    ThemeMode::Light => "light",
+                    ThemeMode::Dark => "dark",
+                };
+                let _ = self.repo.set_setting("theme_mode", mode_str);
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::SaveApiKey(key) => {
+                match store_secret(KEY_AI_API, &key) {
+                    Ok(()) => self.toasts.push(
+                        ToastKind::Success,
+                        "API 키를 OS 보안 키체인에 저장했습니다.",
+                    ),
+                    Err(e) => self
+                        .toasts
+                        .push(ToastKind::Error, format!("키 저장 실패: {e}")),
+                }
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::DeleteApiKey => {
+                let _ = delete_secret(KEY_AI_API);
+                self.toasts
+                    .push(ToastKind::Info, "저장된 API 키를 삭제했습니다.");
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::SaveAiConfig(cfg, auto_ext) => {
+                self.ai_config = cfg.clone();
+                self.auto_extract_on_import = auto_ext;
+                if let Ok(json) = serde_json::to_string(&cfg) {
+                    let _ = self.repo.set_setting("ai_config_json", &json);
+                }
+                let _ = self.repo.set_setting(
+                    "auto_extract_on_import",
+                    if auto_ext { "true" } else { "false" },
+                );
+                self.toasts.push(ToastKind::Success, "설정을 저장했습니다.");
+            }
         }
     }
 
@@ -1550,6 +1801,7 @@ impl eframe::App for VeridexApp {
         self.render_form_modal(ctx, p);
         self.render_viewer_modal(ctx, p);
         self.render_crop_inspector(ctx, p);
+        self.render_settings_modal(ctx, p);
         self.render_delete_confirm(ctx, p);
         self.handle_file_drop_and_paste(ctx, p);
         self.render_toasts(ctx, p);

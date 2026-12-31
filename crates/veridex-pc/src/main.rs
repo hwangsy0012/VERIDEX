@@ -6,6 +6,7 @@ mod crop_editor;
 mod fonts;
 mod form_modal;
 mod samples;
+mod settings_modal;
 mod state;
 mod textures;
 mod theme;

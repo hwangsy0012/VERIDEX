@@ -3,10 +3,15 @@
 pub mod assets;
 pub mod error;
 pub mod local_db;
+pub mod secrets;
 
 pub use assets::{atomic_write, sha256_hex, validate_asset_filename, AssetStore};
 pub use error::{Result, SyncError};
 pub use local_db::{CardSyncMeta, LocalRepository};
+pub use secrets::{
+    delete_secret, has_secret, load_secret, store_secret, KEY_AI_API, KEY_GDRIVE_CLIENT_ID,
+    KEY_GDRIVE_CLIENT_SECRET, KEY_GDRIVE_REFRESH_TOKEN,
+};
 
 pub fn storage_module_name() -> &'static str {
     "veridex-sync"

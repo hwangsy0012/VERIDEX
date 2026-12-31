@@ -28,6 +28,11 @@ pub struct CardFormDraft {
     pub raw_ocr_text: String,
     pub front_image: Option<DynamicImage>,
     pub back_image: Option<DynamicImage>,
+    pub extracted_logo: Option<DynamicImage>,
+    pub extracted_portrait: Option<DynamicImage>,
+    pub extracted_background: Option<DynamicImage>,
+    pub logo_bbox: Option<[f32; 4]>,
+    pub portrait_bbox: Option<[f32; 4]>,
     pub visual_theme: VisualTheme,
 }
 
@@ -59,6 +64,11 @@ impl CardFormDraft {
             raw_ocr_text: card.profile.raw_ocr_text.clone(),
             front_image: None,
             back_image: None,
+            extracted_logo: None,
+            extracted_portrait: None,
+            extracted_background: None,
+            logo_bbox: card.assets.crop_regions.logo_bbox,
+            portrait_bbox: card.assets.crop_regions.portrait_bbox,
             visual_theme: card.visual_theme.clone(),
         }
     }

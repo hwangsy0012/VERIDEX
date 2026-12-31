@@ -2,19 +2,25 @@
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use image::DynamicImage;
 use tracing::info;
+use veridex_vision::{extract_business_card, AiProviderConfig, ExtractionResult};
 
 /// Commands dispatched from the GUI thread to the background runtime.
-#[derive(Debug)]
 pub enum BackgroundCommand {
     Ping,
+    ExtractCard {
+        image: Box<DynamicImage>,
+        config: AiProviderConfig,
+        api_key: Option<String>,
+    },
     Shutdown,
 }
 
 /// Completion events delivered back to the GUI thread.
-#[derive(Debug)]
 pub enum BackgroundEvent {
     Pong,
+    ExtractionDone(Box<ExtractionResult>),
     StatusMessage(String),
 }
 
@@ -35,6 +41,7 @@ impl AsyncBus {
             .build()
             .expect("failed to start Tokio runtime");
 
+        let handle = runtime.handle().clone();
         let (cmd_tx, cmd_rx) = mpsc::channel::<BackgroundCommand>();
         let (event_tx, event_rx) = mpsc::channel::<BackgroundEvent>();
 
@@ -45,6 +52,20 @@ impl AsyncBus {
                     BackgroundCommand::Ping => {
                         let _ = event_tx.send(BackgroundEvent::Pong);
                         ctx.request_repaint();
+                    }
+                    BackgroundCommand::ExtractCard {
+                        image,
+                        config,
+                        api_key,
+                    } => {
+                        let tx = event_tx.clone();
+                        let ctx_clone = ctx.clone();
+                        handle.spawn(async move {
+                            let res =
+                                extract_business_card(&image, &config, api_key.as_deref()).await;
+                            let _ = tx.send(BackgroundEvent::ExtractionDone(Box::new(res)));
+                            ctx_clone.request_repaint();
+                        });
                     }
                     BackgroundCommand::Shutdown => {
                         let _ = event_tx.send(BackgroundEvent::StatusMessage("종료됨".into()));

@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.3.3] - 2026-12-31
+### Added
+- OS Credential Manager secret vault wrapper (`veridex-sync/src/secrets.rs` via `keyring`) for secure AI API key & OAuth token storage.
+- Executive Settings modal (`settings_modal.rs`) supporting Local-Only vs Dual-Mode AI Vision configuration, provider/model/endpoint editing, masked API key save/delete, and theme toggle.
+- Non-blocking background `ExtractCard` Tokio worker pipeline integrated directly into registration/edit modal (`[자동 추출 (OCR·로고·배경)]` + auto-run on import) with spinner and automatic fallback notifications.
+
 ## [0.3.2] - 2026-12-31
 ### Added
 - Multimodal AI Vision extractor (`veridex-vision/src/ai_ocr.rs`) supporting Google Gemini Vision and OpenAI-compatible endpoints via `reqwest` (`rustls-tls`).
