@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.1.0] - 2026-12-31
+### Added
+- Full manual business card CRUD (`+ 새 명함 등록`, `편집`, `삭제 확인`) backed by SQLite + `card.json`.
+- Native OS file dialog (`rfd`) for importing front and back card images with live preview.
+- Bounded LRU GPU texture cache (`textures.rs`) for card image assets and thumbnails with automatic cache invalidation on edit/delete.
+
 ## [0.0.4] - 2026-12-31
 ### Added
 - Executive 2-panel Master-Detail PC desktop shell (`app.rs`) connected to `LocalRepository`.

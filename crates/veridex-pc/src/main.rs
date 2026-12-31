@@ -3,8 +3,10 @@
 mod app;
 mod async_bus;
 mod fonts;
+mod form_modal;
 mod samples;
 mod state;
+mod textures;
 mod theme;
 
 use std::time::Duration;

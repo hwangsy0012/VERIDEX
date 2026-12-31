@@ -12,8 +12,10 @@ use veridex_sync::LocalRepository;
 
 use crate::async_bus::{AsyncBus, BackgroundCommand, BackgroundEvent};
 use crate::fonts::{bold_family, configure_korean_fonts, extrabold_family};
+use crate::form_modal::{pick_image_file, CardFormDraft};
 use crate::samples::build_sample_cards;
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
+use crate::textures::{card_asset_key, encode_png, TextureCache};
 use crate::theme::{apply_executive_theme, Palette, ThemeMode};
 
 pub fn resolve_data_dir() -> PathBuf {
@@ -38,6 +40,7 @@ fn hex_to_color32(hex: &str, fallback: Color32) -> Color32 {
 pub struct VeridexApp {
     repo: LocalRepository,
     async_bus: AsyncBus,
+    textures: TextureCache,
     cards: Vec<BusinessCard>,
     selected_card_id: Option<String>,
     search_query: String,
@@ -45,6 +48,8 @@ pub struct VeridexApp {
     theme_mode: ThemeMode,
     toasts: ToastQueue,
     sync_status: SyncStatus,
+    form_draft: Option<CardFormDraft>,
+    delete_confirm_id: Option<String>,
     started_at: Instant,
     auto_exit_after: Option<Duration>,
     frames_rendered: u64,
@@ -81,6 +86,7 @@ impl VeridexApp {
         Self {
             repo,
             async_bus,
+            textures: TextureCache::default(),
             cards,
             selected_card_id,
             search_query: String::new(),
@@ -88,6 +94,8 @@ impl VeridexApp {
             theme_mode,
             toasts: ToastQueue::new(),
             sync_status: SyncStatus::LocalOnly { dirty_count },
+            form_draft: None,
+            delete_confirm_id: None,
             started_at: Instant::now(),
             auto_exit_after,
             frames_rendered: 0,
@@ -131,15 +139,84 @@ impl VeridexApp {
         );
     }
 
+    fn save_form_draft(&mut self, draft: CardFormDraft) {
+        if !draft.is_valid() {
+            self.toasts.push(
+                ToastKind::Warning,
+                "성명 또는 회사명 중 하나 이상을 입력해 주세요.",
+            );
+            return;
+        }
+        let is_new = draft.editing_id.is_none();
+        let mut card = if let Some(ref id) = draft.editing_id {
+            match self.repo.get_card(id).ok().flatten() {
+                Some(mut existing) => {
+                    existing.profile = draft.to_profile();
+                    existing.visual_theme = draft.visual_theme.clone();
+                    existing.visual_theme.refresh_derived();
+                    existing.touch("pc-windows");
+                    existing
+                }
+                None => BusinessCard::new(draft.to_profile()),
+            }
+        } else {
+            let mut c = BusinessCard::new(draft.to_profile());
+            c.visual_theme = draft.visual_theme.clone();
+            c.visual_theme.refresh_derived();
+            c
+        };
+
+        if let Some(ref front) = draft.front_image {
+            if let Some(bytes) = encode_png(front) {
+                if self
+                    .repo
+                    .save_asset(&card.id, "original.png", &bytes)
+                    .is_ok()
+                {
+                    card.assets.original_front = Some("original.png".into());
+                }
+            }
+        }
+        if let Some(ref back) = draft.back_image {
+            if let Some(bytes) = encode_png(back) {
+                if self
+                    .repo
+                    .save_asset(&card.id, "original_back.png", &bytes)
+                    .is_ok()
+                {
+                    card.assets.original_back = Some("original_back.png".into());
+                }
+            }
+        }
+
+        let card_id = card.id.clone();
+        match self.repo.upsert_card(&card, true) {
+            Ok(_) => {
+                self.textures.invalidate_card(&card_id);
+                self.selected_card_id = Some(card_id);
+                self.form_draft = None;
+                self.reload_cards();
+                self.toasts.push(
+                    ToastKind::Success,
+                    if is_new {
+                        "새 명함이 등록되었습니다."
+                    } else {
+                        "명함 정보가 저장되었습니다."
+                    },
+                );
+            }
+            Err(err) => {
+                self.toasts
+                    .push(ToastKind::Error, format!("저장 실패: {err}"));
+            }
+        }
+    }
+
     fn process_events(&mut self) {
         for ev in self.async_bus.try_recv_all() {
             match ev {
-                BackgroundEvent::Pong => {
-                    info!("Async worker bus responded to ping");
-                }
-                BackgroundEvent::StatusMessage(msg) => {
-                    self.toasts.push(ToastKind::Info, msg);
-                }
+                BackgroundEvent::Pong => info!("Async worker bus responded to ping"),
+                BackgroundEvent::StatusMessage(msg) => self.toasts.push(ToastKind::Info, msg),
             }
         }
         self.toasts.prune();
@@ -190,7 +267,25 @@ impl VeridexApp {
                             .size(11.5)
                             .color(p.accent_gold),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(10.0);
+
+                    let new_btn = egui::Button::new(
+                        RichText::new("+ 새 명함 등록")
+                            .family(bold_family())
+                            .size(12.5)
+                            .color(Color32::WHITE),
+                    )
+                    .fill(p.accent_navy)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6));
+                    if ui
+                        .add(new_btn)
+                        .on_hover_text("새 명함 사진과 인적사항을 등록합니다")
+                        .clicked()
+                    {
+                        self.form_draft = Some(CardFormDraft::default());
+                    }
+
                     ui.label(RichText::new(APP_SUBTITLE).size(11.5).color(p.text_muted));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -241,13 +336,11 @@ impl VeridexApp {
                     .stroke(Stroke::new(1.0_f32, p.border)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text("이름, 회사, 직책, 번호, 메모 검색...")
-                            .desired_width(ui.available_width() - 8.0),
-                    );
-                });
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .hint_text("이름, 회사, 직책, 번호, 메모 검색...")
+                        .desired_width(ui.available_width() - 4.0),
+                );
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
@@ -291,9 +384,11 @@ impl VeridexApp {
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("상단의 [샘플 명함 추가]로\n미리보기를 시작해보세요.")
-                                .size(12.0)
-                                .color(p.text_muted),
+                            RichText::new(
+                                "[+ 새 명함 등록] 또는\n[샘플 명함 추가]로 시작해 보세요.",
+                            )
+                            .size(12.0)
+                            .color(p.text_muted),
                         );
                     });
                     return;
@@ -340,22 +435,41 @@ impl VeridexApp {
                                     );
 
                                     ui.horizontal(|ui| {
-                                        egui::Frame::new()
-                                            .fill(bar_color)
-                                            .corner_radius(CornerRadius::same(5))
-                                            .inner_margin(Margin::symmetric(5, 3))
-                                            .show(ui, |ui| {
-                                                let txt = hex_to_color32(
-                                                    &card.visual_theme.recommended_text_color,
-                                                    Color32::WHITE,
-                                                );
-                                                ui.label(
-                                                    RichText::new(card.profile.company_initials())
+                                        if let Some(logo_file) = card.assets.logo.as_deref() {
+                                            if let Some(path) =
+                                                self.repo.asset_path(&card.id, logo_file)
+                                            {
+                                                let key = card_asset_key(&card.id, logo_file);
+                                                if let Some(tex) =
+                                                    self.textures.get_or_load_path(ctx, &key, &path)
+                                                {
+                                                    ui.add(
+                                                        egui::Image::new(&tex)
+                                                            .max_size(Vec2::new(22.0, 22.0))
+                                                            .corner_radius(CornerRadius::same(3)),
+                                                    );
+                                                }
+                                            }
+                                        } else {
+                                            egui::Frame::new()
+                                                .fill(bar_color)
+                                                .corner_radius(CornerRadius::same(5))
+                                                .inner_margin(Margin::symmetric(5, 3))
+                                                .show(ui, |ui| {
+                                                    let txt = hex_to_color32(
+                                                        &card.visual_theme.recommended_text_color,
+                                                        Color32::WHITE,
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(
+                                                            card.profile.company_initials(),
+                                                        )
                                                         .family(bold_family())
                                                         .size(10.0)
                                                         .color(txt),
-                                                );
-                                            });
+                                                    );
+                                                });
+                                        }
                                         ui.label(
                                             RichText::new(card.profile.display_company())
                                                 .family(bold_family())
@@ -439,7 +553,7 @@ impl VeridexApp {
                         ui.add_space(16.0);
                         ui.label(
                             RichText::new(
-                                "좌측 목록에서 명함을 선택하거나 샘플 명함을 추가해 주세요.",
+                                "좌측 목록에서 명함을 선택하거나 새 명함을 등록해 주세요.",
                             )
                             .size(13.0)
                             .color(p.text_muted),
@@ -538,12 +652,29 @@ impl VeridexApp {
                             .inner_margin(Margin::same(18))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(
-                                    RichText::new("인적사항 상세")
-                                        .family(bold_family())
-                                        .size(14.5)
-                                        .color(p.text_primary),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("인적사항 상세")
+                                            .family(bold_family())
+                                            .size(14.5)
+                                            .color(p.text_primary),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .button(RichText::new("삭제").color(p.danger))
+                                                .clicked()
+                                            {
+                                                self.delete_confirm_id = Some(card.id.clone());
+                                            }
+                                            if ui.button("편집").clicked() {
+                                                self.form_draft =
+                                                    Some(CardFormDraft::from_card(&card));
+                                            }
+                                        },
+                                    );
+                                });
                                 ui.add_space(8.0);
                                 ui.separator();
                                 ui.add_space(8.0);
@@ -577,6 +708,31 @@ impl VeridexApp {
                                             RichText::new(value).size(13.0).color(p.text_primary),
                                         );
                                     });
+                                }
+
+                                // Thumbnail preview of stored original card if available
+                                if let Some(front_file) = card.assets.original_front.as_deref() {
+                                    if let Some(path) = self.repo.asset_path(&card.id, front_file) {
+                                        let key = card_asset_key(&card.id, front_file);
+                                        if let Some(tex) =
+                                            self.textures.get_or_load_path(ctx, &key, &path)
+                                        {
+                                            ui.add_space(12.0);
+                                            ui.separator();
+                                            ui.add_space(8.0);
+                                            ui.label(
+                                                RichText::new("저장된 명함 원본 이미지")
+                                                    .family(bold_family())
+                                                    .size(12.0)
+                                                    .color(p.text_muted),
+                                            );
+                                            ui.add(
+                                                egui::Image::new(&tex)
+                                                    .max_size(Vec2::new(340.0, 200.0))
+                                                    .corner_radius(CornerRadius::same(6)),
+                                            );
+                                        }
+                                    }
                                 }
                             });
 
@@ -667,6 +823,180 @@ impl VeridexApp {
             });
     }
 
+    fn render_form_modal(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(mut draft) = self.form_draft.take() else {
+            return;
+        };
+        let is_edit = draft.editing_id.is_some();
+        let title = if is_edit {
+            "명함 정보 편집"
+        } else {
+            "새 명함 등록"
+        };
+        let mut keep_open = true;
+        let mut save_clicked = false;
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(640.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut keep_open)
+            .show(ctx, |ui| {
+                ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("앞면 이미지 불러오기...").clicked() {
+                            if let Some(img) = pick_image_file("명함 앞면 이미지 선택") {
+                                draft.front_image = Some(img);
+                                self.textures.remove("draft::front");
+                            }
+                        }
+                        if ui.button("뒷면 이미지 불러오기...").clicked() {
+                            if let Some(img) = pick_image_file("명함 뒷면 이미지 선택") {
+                                draft.back_image = Some(img);
+                                self.textures.remove("draft::back");
+                            }
+                        }
+                    });
+                    if let Some(ref front) = draft.front_image {
+                        ui.add_space(6.0);
+                        let tex = self.textures.put_image(ctx, "draft::front", front);
+                        ui.add(
+                            egui::Image::new(&tex)
+                                .max_size(Vec2::new(280.0, 160.0))
+                                .corner_radius(CornerRadius::same(6)),
+                        );
+                    }
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    egui::Grid::new("card_form_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            form_row(ui, "성명 *", &mut draft.name, "홍길동");
+                            form_row(ui, "영문/부기 성명", &mut draft.name_sub, "Hong Gil-dong");
+                            form_row(ui, "회사명 *", &mut draft.company, "(주)테크노베이션");
+                            form_row(
+                                ui,
+                                "영문/부기 회사명",
+                                &mut draft.company_sub,
+                                "TECHNOVATION Inc.",
+                            );
+                            form_row(ui, "부서명", &mut draft.department, "AI솔루션본부");
+                            form_row(ui, "직책/직급", &mut draft.title, "수석연구원");
+                            form_multiline(
+                                ui,
+                                "휴대폰 (줄바꿈 구분)",
+                                &mut draft.mobiles_text,
+                                "010-1234-5678",
+                            );
+                            form_multiline(
+                                ui,
+                                "유선전화 (줄바꿈 구분)",
+                                &mut draft.phones_text,
+                                "02-987-6543",
+                            );
+                            form_multiline(
+                                ui,
+                                "팩스 (줄바꿈 구분)",
+                                &mut draft.faxes_text,
+                                "02-987-6544",
+                            );
+                            form_multiline(
+                                ui,
+                                "이메일 (줄바꿈 구분)",
+                                &mut draft.emails_text,
+                                "user@company.com",
+                            );
+                            form_multiline(
+                                ui,
+                                "주소",
+                                &mut draft.addresses_text,
+                                "서울특별시 강남구 테헤란로 123",
+                            );
+                            form_multiline(
+                                ui,
+                                "웹사이트",
+                                &mut draft.websites_text,
+                                "https://www.company.com",
+                            );
+                        });
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let save_btn = egui::Button::new(
+                                RichText::new("저장")
+                                    .family(bold_family())
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(p.accent_navy);
+                            if ui.add(save_btn).clicked() {
+                                save_clicked = true;
+                            }
+                        });
+                    });
+                });
+            });
+
+        if save_clicked {
+            self.save_form_draft(draft);
+        } else if keep_open {
+            self.form_draft = Some(draft);
+        } else {
+            self.textures.remove("draft::front");
+            self.textures.remove("draft::back");
+        }
+    }
+
+    fn render_delete_confirm(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(target_id) = self.delete_confirm_id.clone() else {
+            return;
+        };
+        let mut confirmed = false;
+        let mut cancelled = false;
+        egui::Window::new("명함 삭제 확인")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("선택한 명함과 누적 메모를 삭제하시겠습니까?");
+                ui.label(
+                    RichText::new("삭제된 명함은 동기화 시 다른 기기에도 반영됩니다.")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("삭제").color(Color32::WHITE))
+                                .fill(p.danger),
+                        )
+                        .clicked()
+                    {
+                        confirmed = true;
+                    }
+                    if ui.button("취소").clicked() {
+                        cancelled = true;
+                    }
+                });
+            });
+
+        if confirmed {
+            if self.repo.soft_delete_card(&target_id, "pc-windows").is_ok() {
+                self.textures.invalidate_card(&target_id);
+                self.reload_cards();
+                self.toasts.push(ToastKind::Info, "명함을 삭제했습니다.");
+            }
+            self.delete_confirm_id = None;
+        } else if cancelled {
+            self.delete_confirm_id = None;
+        }
+    }
+
     fn render_toasts(&self, ctx: &egui::Context, p: Palette) {
         if self.toasts.items().is_empty() {
             return;
@@ -700,6 +1030,27 @@ impl VeridexApp {
     }
 }
 
+fn form_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+    ui.label(RichText::new(label).family(bold_family()).size(12.5));
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(hint)
+            .desired_width(400.0),
+    );
+    ui.end_row();
+}
+
+fn form_multiline(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+    ui.label(RichText::new(label).family(bold_family()).size(12.5));
+    ui.add(
+        egui::TextEdit::multiline(value)
+            .hint_text(hint)
+            .desired_rows(2)
+            .desired_width(400.0),
+    );
+    ui.end_row();
+}
+
 impl Palette {
     fn selection_bg_hint(self, mode: ThemeMode) -> Color32 {
         match mode {
@@ -730,6 +1081,8 @@ impl eframe::App for VeridexApp {
         self.render_top_bar(ctx, p);
         self.render_left_panel(ctx, p);
         self.render_detail_panel(ctx, p);
+        self.render_form_modal(ctx, p);
+        self.render_delete_confirm(ctx, p);
         self.render_toasts(ctx, p);
     }
 }
