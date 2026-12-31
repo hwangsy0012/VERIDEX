@@ -1,9 +1,11 @@
 //! Data portability helpers: UTF-8 BOM CSV, vCard 3.0 (`.vcf`), and full `.zip` backup/restore.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::Path;
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use veridex_core::{merge_cards, BusinessCard, CloudIndex, IndexEntry, SortOrder, APP_NAME};
@@ -331,6 +333,287 @@ pub fn restore_backup_zip(repo: &mut LocalRepository, path: &Path) -> Result<Res
     Ok(report)
 }
 
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_hex_color(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        trimmed.to_uppercase()
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn asset_data_uri(repo: &LocalRepository, card_id: &str, filename: Option<&str>) -> Option<String> {
+    let name = filename?;
+    let bytes = repo.assets().read_asset_bytes(card_id, name).ok()??;
+    if bytes.is_empty() {
+        return None;
+    }
+    let mime = match Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        _ => "image/png",
+    };
+    Some(format!("data:{mime};base64,{}", BASE64.encode(bytes)))
+}
+
+fn push_html_row(rows: &mut String, label: &str, value: &str) {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        rows,
+        "<tr><th>{}</th><td>{}</td></tr>",
+        html_escape(label),
+        html_escape(trimmed)
+    );
+}
+
+/// Renders a self-contained A4 print-optimized HTML sheet for a single business card.
+pub fn render_printable_card_html(
+    repo: &LocalRepository,
+    card: &BusinessCard,
+    auto_print: bool,
+) -> String {
+    let p = &card.profile;
+    let primary = sanitize_hex_color(&card.visual_theme.primary_color, "#1E293B");
+    let on_primary = sanitize_hex_color(&card.visual_theme.recommended_text_color, "#F8FAFC");
+    let logo_uri = asset_data_uri(repo, &card.id, card.assets.logo.as_deref());
+    let portrait_uri = asset_data_uri(repo, &card.id, card.assets.portrait.as_deref());
+    let front_uri = asset_data_uri(repo, &card.id, card.assets.original_front.as_deref());
+    let back_uri = asset_data_uri(repo, &card.id, card.assets.original_back.as_deref());
+
+    let mut rows = String::new();
+    push_html_row(&mut rows, "회사/기관명", p.display_company());
+    push_html_row(&mut rows, "영문/부기 회사명", &p.company_sub);
+    push_html_row(&mut rows, "한자 성명", &p.name_hanja);
+    push_html_row(&mut rows, "영문/부기 성명", &p.name_sub);
+    push_html_row(&mut rows, "부서/직책", &p.role_summary());
+    push_html_row(&mut rows, "학위·자격", &p.credentials.join(", "));
+    push_html_row(
+        &mut rows,
+        "겸임 소속",
+        &p.secondary_affiliations.join(" / "),
+    );
+    push_html_row(&mut rows, "휴대폰", &p.mobiles.join(" / "));
+    push_html_row(&mut rows, "유선전화", &p.phones.join(" / "));
+    push_html_row(&mut rows, "직통전화", &p.direct_phones.join(" / "));
+    push_html_row(&mut rows, "팩스", &p.faxes.join(" / "));
+    push_html_row(&mut rows, "이메일", &p.emails.join(" / "));
+    push_html_row(&mut rows, "우편번호", &p.postal_code);
+    push_html_row(&mut rows, "주소", &p.addresses.join(" / "));
+    push_html_row(&mut rows, "웹사이트", &p.websites.join(" / "));
+    push_html_row(&mut rows, "SNS/채널", &p.sns_links.join(" / "));
+    push_html_row(&mut rows, "주요 업무", &p.business_areas.join(" · "));
+    push_html_row(&mut rows, "주요 경력", &p.career_history.join(" | "));
+    push_html_row(&mut rows, "인증·지정", &p.certifications.join(", "));
+    push_html_row(&mut rows, "슬로건", &p.slogan);
+    for extra in &p.extra_fields {
+        if !extra.value.trim().is_empty() {
+            let lbl = if extra.label.trim().is_empty() {
+                "기타"
+            } else {
+                extra.label.trim()
+            };
+            push_html_row(&mut rows, lbl, &extra.value);
+        }
+    }
+
+    let mut foreign_section = String::new();
+    if let Some(fp) = p.effective_foreign_profile() {
+        let mut frows = String::new();
+        push_html_row(&mut frows, "성명", &fp.name);
+        push_html_row(&mut frows, "회사/기관명", &fp.company);
+        push_html_row(&mut frows, "부서/직책", &fp.role_summary());
+        push_html_row(&mut frows, "학위·자격", &fp.credentials.join(", "));
+        push_html_row(
+            &mut frows,
+            "겸임 소속",
+            &fp.secondary_affiliations.join(" / "),
+        );
+        push_html_row(&mut frows, "휴대폰", &fp.mobiles.join(" / "));
+        push_html_row(&mut frows, "유선전화", &fp.phones.join(" / "));
+        push_html_row(&mut frows, "직통전화", &fp.direct_phones.join(" / "));
+        push_html_row(&mut frows, "팩스", &fp.faxes.join(" / "));
+        push_html_row(&mut frows, "이메일", &fp.emails.join(" / "));
+        push_html_row(&mut frows, "우편번호", &fp.postal_code);
+        push_html_row(&mut frows, "주소", &fp.addresses.join(" / "));
+        push_html_row(&mut frows, "웹사이트", &fp.websites.join(" / "));
+        push_html_row(&mut frows, "SNS/채널", &fp.sns_links.join(" / "));
+        push_html_row(&mut frows, "주요 업무", &fp.business_areas.join(" · "));
+        push_html_row(&mut frows, "주요 경력", &fp.career_history.join(" | "));
+        push_html_row(&mut frows, "슬로건", &fp.slogan);
+        if !frows.is_empty() {
+            let lang = if fp.language_hint.trim().is_empty() {
+                "Foreign"
+            } else {
+                fp.language_hint.trim()
+            };
+            let _ = write!(
+                foreign_section,
+                "<section class=\"panel\"><h2>외국어 신상명세 ({})</h2><table>{frows}</table></section>",
+                html_escape(lang)
+            );
+        }
+    }
+
+    let mut originals_html = String::new();
+    if front_uri.is_some() || back_uri.is_some() {
+        originals_html.push_str(
+            "<section class=\"panel\"><h2>원본 명함 이미지</h2><div class=\"originals\">",
+        );
+        if let Some(uri) = front_uri {
+            let _ = write!(
+                originals_html,
+                "<figure><figcaption>앞면 원본</figcaption><img src=\"{uri}\" alt=\"앞면 원본\"></figure>"
+            );
+        }
+        if let Some(uri) = back_uri {
+            let _ = write!(
+                originals_html,
+                "<figure><figcaption>뒷면 원본</figcaption><img src=\"{uri}\" alt=\"뒷면 원본\"></figure>"
+            );
+        }
+        originals_html.push_str("</div></section>");
+    }
+
+    let mut memos_html = String::new();
+    let active_memos: Vec<_> = card.active_memos().collect();
+    if !active_memos.is_empty() {
+        memos_html.push_str("<section class=\"panel\"><h2>누적 메모</h2><ul class=\"memos\">");
+        for m in active_memos {
+            let cls = if m.is_important {
+                "memo important"
+            } else {
+                "memo"
+            };
+            let star = if m.is_important { "★ [중요] " } else { "" };
+            let _ = write!(
+                memos_html,
+                "<li class=\"{cls}\"><span class=\"tag\">[{}]</span> {star}{} <span class=\"date\">{}</span></li>",
+                html_escape(m.field_tag.label_ko()),
+                html_escape(&m.content),
+                html_escape(&m.created_at.format("%Y-%m-%d").to_string())
+            );
+        }
+        memos_html.push_str("</ul></section>");
+    }
+
+    let logo_img = logo_uri
+        .map(|u| format!("<img class=\"logo\" src=\"{u}\" alt=\"로고\">"))
+        .unwrap_or_default();
+    let portrait_img = portrait_uri
+        .map(|u| format!("<img class=\"portrait\" src=\"{u}\" alt=\"인물 사진\">"))
+        .unwrap_or_default();
+    let auto_print_script = if auto_print {
+        "<script>window.addEventListener('load',function(){setTimeout(function(){window.print();},250);});</script>"
+    } else {
+        ""
+    };
+    let display_name = html_escape(p.display_name());
+    let display_company = html_escape(p.display_company());
+    let display_role = html_escape(&p.role_summary());
+
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>{display_name} — {display_company} ({APP_NAME})</title>
+<style>
+  @page {{ size: A4; margin: 14mm; }}
+  body {{ font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 20px; background: #f8fafc; }}
+  .sheet {{ max-width: 820px; margin: 0 auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 24px; box-shadow: 0 4px 16px rgba(15,23,42,.08); }}
+  .toolbar {{ display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 14px; }}
+  .toolbar button {{ background: #1e293b; color: #fff; border: none; border-radius: 6px; padding: 8px 16px; font-weight: 700; cursor: pointer; }}
+  .hero {{ display: flex; justify-content: space-between; align-items: center; gap: 18px; background: {primary}; color: {on_primary}; border-radius: 10px; padding: 22px 26px; margin-bottom: 18px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+  .company-line {{ display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 700; opacity: .94; margin-bottom: 8px; }}
+  .logo {{ max-height: 30px; max-width: 110px; background: rgba(255,255,255,.9); padding: 3px 6px; border-radius: 4px; }}
+  .portrait {{ width: 84px; height: 104px; object-fit: cover; border-radius: 8px; border: 2px solid rgba(255,255,255,.65); }}
+  .name {{ font-size: 28px; font-weight: 800; margin: 0; }}
+  .role {{ font-size: 14px; opacity: .9; margin-top: 6px; }}
+  .panel {{ margin-top: 16px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; page-break-inside: avoid; }}
+  .panel h2 {{ font-size: 13.5px; margin: 0 0 10px 0; color: #334155; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th {{ width: 130px; text-align: left; color: #475569; padding: 5px 8px 5px 0; vertical-align: top; }}
+  td {{ padding: 5px 0; word-break: break-word; }}
+  .originals {{ display: flex; flex-wrap: wrap; gap: 14px; }}
+  .originals figure {{ margin: 0; flex: 1 1 320px; }}
+  .originals figcaption {{ font-size: 11.5px; color: #64748b; margin-bottom: 4px; }}
+  .originals img {{ width: 100%; max-height: 280px; object-fit: contain; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; }}
+  .memos {{ list-style: none; padding: 0; margin: 0; }}
+  .memo {{ padding: 8px 10px; border-left: 3px solid #cbd5e1; background: #f8fafc; margin-bottom: 6px; font-size: 12.5px; border-radius: 0 6px 6px 0; }}
+  .memo.important {{ font-weight: 700; background: #fffbeb; border-left-color: #d97706; -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+  .memo .tag {{ color: #1e293b; font-weight: 700; }}
+  .memo .date {{ float: right; color: #64748b; font-size: 11px; font-weight: 400; }}
+  .footer {{ margin-top: 16px; text-align: right; font-size: 11px; color: #94a3b8; }}
+  @media print {{ body {{ background: #fff; padding: 0; }} .sheet {{ border: none; box-shadow: none; padding: 0; max-width: none; }} .no-print {{ display: none !important; }} }}
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="toolbar no-print">
+    <button onclick="window.print()">인쇄하기 (Ctrl+P)</button>
+  </div>
+  <header class="hero">
+    <div>
+      <div class="company-line">{logo_img}<span>{display_company}</span></div>
+      <h1 class="name">{display_name}</h1>
+      <div class="role">{display_role}</div>
+    </div>
+    {portrait_img}
+  </header>
+  <section class="panel">
+    <h2>인적사항 상세</h2>
+    <table>{rows}</table>
+  </section>
+  {foreign_section}
+  {originals_html}
+  {memos_html}
+  <div class="footer">{APP_NAME} · 출력일시 {}</div>
+</div>
+{auto_print_script}
+</body>
+</html>"#,
+        chrono::Local::now().format("%Y-%m-%d %H:%M")
+    )
+}
+
+/// Writes a self-contained printable HTML document for `card` to `path`.
+pub fn export_printable_card_html(
+    repo: &LocalRepository,
+    card: &BusinessCard,
+    path: &Path,
+    auto_print: bool,
+) -> Result<()> {
+    let html = render_printable_card_html(repo, card, auto_print);
+    std::fs::write(path, html.as_bytes())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
@@ -499,5 +782,42 @@ mod tests {
             Some(&b"BG-BIN-123"[..])
         );
         assert_eq!(dst_repo.dirty_card_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn printable_html_escapes_markup_embeds_assets_and_marks_important_memos() {
+        let dir = TempDir::new().unwrap();
+        let mut repo = LocalRepository::open(dir.path()).unwrap();
+        let mut card = BusinessCard::new(ContactProfile {
+            name: "홍길동 <script>alert(1)</script>".into(),
+            company: "베리덱스 & 파트너스".into(),
+            department: "전략실".into(),
+            title: "실장".into(),
+            direct_phones: vec!["02-123-4568".into()],
+            postal_code: "06234".into(),
+            ..Default::default()
+        });
+        card.assets.original_front = Some("original.png".into());
+        card.add_memo(MemoFieldTag::Meeting, "핵심 계약 확인", true, "pc-windows");
+        repo.save_asset(&card.id, "original.png", b"FAKEPNG")
+            .unwrap();
+        repo.upsert_card(&card, true).unwrap();
+
+        let html_print = render_printable_card_html(&repo, &card, true);
+        assert!(!html_print.contains("<script>alert(1)</script>"));
+        assert!(html_print.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html_print.contains("베리덱스 &amp; 파트너스"));
+        assert!(html_print.contains("data:image/png;base64,"));
+        assert!(html_print.contains("02-123-4568"));
+        assert!(html_print.contains("06234"));
+        assert!(html_print.contains("memo important"));
+        assert!(html_print.contains("window.print()"));
+
+        let html_static = render_printable_card_html(&repo, &card, false);
+        assert!(!html_static.contains("addEventListener('load'"));
+
+        let out = dir.path().join("card.html");
+        export_printable_card_html(&repo, &card, &out, false).unwrap();
+        assert!(std::fs::metadata(&out).unwrap().len() > 200);
     }
 }

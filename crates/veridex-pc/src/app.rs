@@ -347,6 +347,123 @@ impl VeridexApp {
         self.form_draft = Some(draft);
     }
 
+    fn handle_list_context_action(&mut self, action: ListContextAction) {
+        match action {
+            ListContextAction::Edit(card) => self.open_edit_form(&card),
+            ListContextAction::OpenOriginal(card) => {
+                self.open_original_viewer_side(&card, CardSide::Front)
+            }
+            ListContextAction::CropInspector(card) => self.open_crop_inspector(&card),
+            ListContextAction::ReExtractFront(card) => {
+                self.open_edit_form(&card);
+                let img = self.form_draft.as_ref().and_then(|d| d.front_image.clone());
+                if let Some(front) = img {
+                    self.trigger_extraction(front);
+                } else {
+                    self.toasts
+                        .push(ToastKind::Warning, "저장된 앞면 원본 이미지가 없습니다.");
+                }
+            }
+            ListContextAction::ReExtractBack(card) => {
+                self.open_edit_form(&card);
+                let img = self.form_draft.as_ref().and_then(|d| d.back_image.clone());
+                if let Some(back) = img {
+                    self.trigger_back_extraction(back);
+                } else {
+                    self.toasts
+                        .push(ToastKind::Info, "저장된 뒷면 원본 이미지가 없습니다.");
+                }
+            }
+            ListContextAction::ExportVcard(card) => {
+                let default_name = format!("{}.vcf", safe_export_stem(card.profile.display_name()));
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("vCard (.vcf) 추출")
+                    .set_file_name(&default_name)
+                    .add_filter("vCard", &["vcf"])
+                    .save_file()
+                {
+                    match veridex_sync::export_vcard(std::slice::from_ref(&*card), &path) {
+                        Ok(_) => self.toasts.push(
+                            ToastKind::Success,
+                            format!("vCard 추출 완료: {}", path.display()),
+                        ),
+                        Err(err) => self
+                            .toasts
+                            .push(ToastKind::Error, format!("vCard 추출 실패: {err}")),
+                    }
+                }
+            }
+            ListContextAction::ExportCsv(card) => {
+                let default_name = format!("{}.csv", safe_export_stem(card.profile.display_name()));
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("CSV (.csv) 추출")
+                    .set_file_name(&default_name)
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+                {
+                    match veridex_sync::export_csv(std::slice::from_ref(&*card), &path) {
+                        Ok(_) => self.toasts.push(
+                            ToastKind::Success,
+                            format!("CSV 추출 완료: {}", path.display()),
+                        ),
+                        Err(err) => self
+                            .toasts
+                            .push(ToastKind::Error, format!("CSV 추출 실패: {err}")),
+                    }
+                }
+            }
+            ListContextAction::CopySummary(card) => {
+                self.copy_text("명함 연락처", &format_card_clipboard_summary(&card));
+            }
+            ListContextAction::PrintCard(card) => {
+                let short_id = &card.id[..card.id.len().min(12)];
+                let tmp_path = std::env::temp_dir().join(format!("veridex_print_{short_id}.html"));
+                match veridex_sync::export_printable_card_html(&self.repo, &card, &tmp_path, true) {
+                    Ok(()) => {
+                        if let Err(err) = open::that(&tmp_path) {
+                            self.toasts
+                                .push(ToastKind::Error, format!("인쇄 창 열기 실패: {err}"));
+                        } else {
+                            self.toasts.push(
+                                ToastKind::Success,
+                                "인쇄 창을 브라우저로 열었습니다. (프린터 출력 또는 PDF 저장 가능)",
+                            );
+                        }
+                    }
+                    Err(err) => self
+                        .toasts
+                        .push(ToastKind::Error, format!("출력 문서 생성 실패: {err}")),
+                }
+            }
+            ListContextAction::SavePrintableHtml(card) => {
+                let default_name = format!(
+                    "{}_명함.html",
+                    safe_export_stem(card.profile.display_name())
+                );
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("출력용 명함 문서 저장 (.html)")
+                    .set_file_name(&default_name)
+                    .add_filter("HTML 문서", &["html"])
+                    .save_file()
+                {
+                    match veridex_sync::export_printable_card_html(&self.repo, &card, &path, false)
+                    {
+                        Ok(()) => self.toasts.push(
+                            ToastKind::Success,
+                            format!("출력용 문서 저장 완료: {}", path.display()),
+                        ),
+                        Err(err) => self
+                            .toasts
+                            .push(ToastKind::Error, format!("문서 저장 실패: {err}")),
+                    }
+                }
+            }
+            ListContextAction::Delete(id) => {
+                self.delete_confirm_id = Some(id);
+            }
+        }
+    }
+
     fn open_crop_inspector(&mut self, card: &BusinessCard) {
         let Some(front_name) = card.assets.original_front.as_deref() else {
             self.toasts
@@ -1637,6 +1754,7 @@ impl VeridexApp {
 
                 let total_rows = filtered.len();
                 let row_height = 86.0_f32;
+                let mut context_action: Option<ListContextAction> = None;
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show_rows(ui, row_height, total_rows, |ui, row_range| {
@@ -1659,101 +1777,219 @@ impl VeridexApp {
                                 p.border_subtle
                             };
 
-                            let resp = egui::Frame::new()
-                                .fill(fill)
-                                .stroke(Stroke::new(
-                                    if is_selected { 1.5_f32 } else { 1.0_f32 },
-                                    border,
-                                ))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(12, 8))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.set_height(64.0);
-                                    let top_rect = ui.max_rect();
-                                    let strip = egui::Rect::from_min_size(
-                                        egui::pos2(top_rect.left() - 12.0, top_rect.top() - 8.0),
-                                        Vec2::new(5.0, top_rect.height() + 16.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        strip,
-                                        CornerRadius::same(2),
-                                        bar_color,
-                                    );
-
-                                    let logo_tex = card.assets.logo.as_deref().and_then(|f| {
-                                        let path = self.repo.asset_path(&card.id, f)?;
-                                        let key = card_asset_key(&card.id, f);
-                                        self.textures.get_or_load_path(ctx, &key, &path)
-                                    });
-                                    render_dual_company_inline(
-                                        ui,
-                                        card,
-                                        logo_tex.as_ref(),
-                                        20.0,
-                                        12.0,
-                                        p.text_secondary,
-                                    );
-                                    ui.add_space(2.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(card.profile.display_name())
-                                                .family(extrabold_family())
-                                                .size(14.0)
-                                                .color(p.text_primary),
+                            ui.push_id(&card.id, |ui| {
+                                let resp = egui::Frame::new()
+                                    .fill(fill)
+                                    .stroke(Stroke::new(
+                                        if is_selected { 1.5_f32 } else { 1.0_f32 },
+                                        border,
+                                    ))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.set_height(64.0);
+                                        let top_rect = ui.max_rect();
+                                        let strip = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                top_rect.left() - 12.0,
+                                                top_rect.top() - 8.0,
+                                            ),
+                                            Vec2::new(5.0, top_rect.height() + 16.0),
                                         );
-                                        if !card.profile.title.is_empty() {
+                                        ui.painter().rect_filled(
+                                            strip,
+                                            CornerRadius::same(2),
+                                            bar_color,
+                                        );
+
+                                        let logo_tex = card.assets.logo.as_deref().and_then(|f| {
+                                            let path = self.repo.asset_path(&card.id, f)?;
+                                            let key = card_asset_key(&card.id, f);
+                                            self.textures.get_or_load_path(ctx, &key, &path)
+                                        });
+                                        render_dual_company_inline(
+                                            ui,
+                                            card,
+                                            logo_tex.as_ref(),
+                                            20.0,
+                                            12.0,
+                                            p.text_secondary,
+                                        );
+                                        ui.add_space(2.0);
+                                        ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new(format!("| {}", card.profile.title))
+                                                RichText::new(card.profile.display_name())
+                                                    .family(extrabold_family())
+                                                    .size(14.0)
+                                                    .color(p.text_primary),
+                                            );
+                                            if !card.profile.title.is_empty() {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "| {}",
+                                                        card.profile.title
+                                                    ))
                                                     .size(12.0)
                                                     .color(p.text_muted),
-                                            );
-                                        }
-                                    });
-                                    ui.horizontal(|ui| {
-                                        if let Some(phone) = card.profile.primary_phone() {
-                                            ui.label(
-                                                RichText::new(phone).size(11.5).color(p.text_muted),
-                                            );
-                                        }
-                                        let imp = card.important_memo_count();
-                                        if imp > 0 || matched_in_memo {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if imp > 0 {
-                                                        ui.label(
-                                                            RichText::new(format!("★ 중요 {imp}"))
+                                                );
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            if let Some(phone) = card.profile.primary_phone() {
+                                                ui.label(
+                                                    RichText::new(phone)
+                                                        .size(11.5)
+                                                        .color(p.text_muted),
+                                                );
+                                            }
+                                            let imp = card.important_memo_count();
+                                            if imp > 0 || matched_in_memo {
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if imp > 0 {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "★ 중요 {imp}"
+                                                                ))
                                                                 .family(bold_family())
                                                                 .size(11.0)
                                                                 .color(p.important_border),
-                                                        );
-                                                    }
-                                                    if matched_in_memo {
-                                                        ui.label(
-                                                            RichText::new("메모일치")
-                                                                .family(bold_family())
-                                                                .size(10.5)
-                                                                .color(p.accent_navy),
-                                                        );
-                                                    }
-                                                },
-                                            );
-                                        }
-                                    });
-                                })
-                                .response
-                                .interact(egui::Sense::click());
+                                                            );
+                                                        }
+                                                        if matched_in_memo {
+                                                            ui.label(
+                                                                RichText::new("메모일치")
+                                                                    .family(bold_family())
+                                                                    .size(10.5)
+                                                                    .color(p.accent_navy),
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click());
 
-                            if resp.clicked() {
-                                if self.selected_card_id.as_deref() != Some(card.id.as_str()) {
-                                    self.show_foreign_profile = false;
+                                if resp.clicked() || resp.secondary_clicked() {
+                                    if self.selected_card_id.as_deref() != Some(card.id.as_str()) {
+                                        self.show_foreign_profile = false;
+                                    }
+                                    self.selected_card_id = Some(card.id.clone());
                                 }
-                                self.selected_card_id = Some(card.id.clone());
-                            }
+
+                                let has_front = card.assets.original_front.is_some();
+                                let has_back = card.assets.original_back.is_some();
+                                resp.context_menu(|ui| {
+                                    ui.set_min_width(210.0);
+                                    if ui.button("편집...").clicked() {
+                                        context_action =
+                                            Some(ListContextAction::Edit(Box::new(card.clone())));
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            has_front || has_back,
+                                            egui::Button::new("원본 명함 크게 보기"),
+                                        )
+                                        .clicked()
+                                    {
+                                        context_action = Some(ListContextAction::OpenOriginal(
+                                            Box::new(card.clone()),
+                                        ));
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            has_front,
+                                            egui::Button::new("영역·테마 정밀 보정"),
+                                        )
+                                        .clicked()
+                                    {
+                                        context_action = Some(ListContextAction::CropInspector(
+                                            Box::new(card.clone()),
+                                        ));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .add_enabled(
+                                            has_front,
+                                            egui::Button::new("앞면 정보 다시 추출 (OCR/AI)"),
+                                        )
+                                        .clicked()
+                                    {
+                                        context_action = Some(ListContextAction::ReExtractFront(
+                                            Box::new(card.clone()),
+                                        ));
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            has_back,
+                                            egui::Button::new("뒷면 외국어 다시 추출 (OCR/AI)"),
+                                        )
+                                        .clicked()
+                                    {
+                                        context_action = Some(ListContextAction::ReExtractBack(
+                                            Box::new(card.clone()),
+                                        ));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("vCard (.vcf)로 추출...").clicked() {
+                                        context_action = Some(ListContextAction::ExportVcard(
+                                            Box::new(card.clone()),
+                                        ));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("CSV (.csv)로 추출...").clicked() {
+                                        context_action = Some(ListContextAction::ExportCsv(
+                                            Box::new(card.clone()),
+                                        ));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("연락처 텍스트 복사").clicked() {
+                                        context_action = Some(ListContextAction::CopySummary(
+                                            Box::new(card.clone()),
+                                        ));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui.button("명함 출력 (인쇄)...").clicked() {
+                                        context_action = Some(ListContextAction::PrintCard(
+                                            Box::new(card.clone()),
+                                        ));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("출력용 문서 저장 (.html)...").clicked() {
+                                        context_action =
+                                            Some(ListContextAction::SavePrintableHtml(Box::new(
+                                                card.clone(),
+                                            )));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .button(RichText::new("항목 삭제").color(p.danger))
+                                        .clicked()
+                                    {
+                                        context_action =
+                                            Some(ListContextAction::Delete(card.id.clone()));
+                                        ui.close_menu();
+                                    }
+                                });
+                            });
                             ui.add_space(4.0);
                         }
                     });
+                if let Some(act) = context_action {
+                    self.handle_list_context_action(act);
+                }
             });
     }
 
@@ -3908,6 +4144,84 @@ impl VeridexApp {
     }
 }
 
+enum ListContextAction {
+    Edit(Box<BusinessCard>),
+    OpenOriginal(Box<BusinessCard>),
+    CropInspector(Box<BusinessCard>),
+    ReExtractFront(Box<BusinessCard>),
+    ReExtractBack(Box<BusinessCard>),
+    ExportVcard(Box<BusinessCard>),
+    ExportCsv(Box<BusinessCard>),
+    CopySummary(Box<BusinessCard>),
+    PrintCard(Box<BusinessCard>),
+    SavePrintableHtml(Box<BusinessCard>),
+    Delete(String),
+}
+
+fn safe_export_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c {
+            ' ' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "veridex_card".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn format_card_clipboard_summary(card: &BusinessCard) -> String {
+    let p = &card.profile;
+    let mut lines = Vec::new();
+    let mut title_line = p.display_name().to_string();
+    if !p.name_hanja.trim().is_empty() {
+        title_line.push_str(&format!(" ({})", p.name_hanja.trim()));
+    }
+    let role = p.role_summary();
+    if !role.is_empty() {
+        title_line.push_str(&format!(" | {role}"));
+    }
+    lines.push(title_line);
+    lines.push(p.display_company().to_string());
+    if !p.credentials.is_empty() {
+        lines.push(format!("학위·자격: {}", p.credentials.join(", ")));
+    }
+    if !p.mobiles.is_empty() {
+        lines.push(format!("휴대폰: {}", p.mobiles.join(" / ")));
+    }
+    if !p.phones.is_empty() {
+        lines.push(format!("유선전화: {}", p.phones.join(" / ")));
+    }
+    if !p.direct_phones.is_empty() {
+        lines.push(format!("직통전화: {}", p.direct_phones.join(" / ")));
+    }
+    if !p.faxes.is_empty() {
+        lines.push(format!("팩스: {}", p.faxes.join(" / ")));
+    }
+    if !p.emails.is_empty() {
+        lines.push(format!("이메일: {}", p.emails.join(" / ")));
+    }
+    if !p.addresses.is_empty() {
+        let zip = if p.postal_code.trim().is_empty() {
+            String::new()
+        } else {
+            format!("[{}] ", p.postal_code.trim())
+        };
+        lines.push(format!("주소: {zip}{}", p.addresses.join(" / ")));
+    }
+    if !p.websites.is_empty() {
+        lines.push(format!("웹사이트: {}", p.websites.join(" / ")));
+    }
+    if !p.sns_links.is_empty() {
+        lines.push(format!("SNS: {}", p.sns_links.join(" / ")));
+    }
+    lines.join("\n")
+}
+
 fn form_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, width: f32) {
     ui.label(RichText::new(label).family(bold_family()).size(12.5));
     ui.add(
@@ -3995,5 +4309,28 @@ mod tests {
         assert!(port4);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn formats_clipboard_summary_with_expanded_fields() {
+        let card = BusinessCard::new(veridex_core::ContactProfile {
+            name: "홍길동".into(),
+            name_hanja: "洪吉童".into(),
+            company: "베리덱스".into(),
+            department: "전략실".into(),
+            title: "실장".into(),
+            credentials: vec!["공학박사".into()],
+            mobiles: vec!["010-1234-5678".into()],
+            direct_phones: vec!["02-111-2222".into()],
+            postal_code: "06234".into(),
+            addresses: vec!["서울시 강남구 테헤란로 1".into()],
+            ..Default::default()
+        });
+        let text = format_card_clipboard_summary(&card);
+        assert!(text.contains("홍길동 (洪吉童) | 전략실 / 실장"));
+        assert!(text.contains("베리덱스"));
+        assert!(text.contains("학위·자격: 공학박사"));
+        assert!(text.contains("직통전화: 02-111-2222"));
+        assert!(text.contains("[06234] 서울시 강남구 테헤란로 1"));
     }
 }

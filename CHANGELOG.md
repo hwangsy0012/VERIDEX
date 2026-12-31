@@ -3,6 +3,21 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.2.4] - 2027-01-01
+### 추가 및 개선
+- **좌측 명함 목록 우클릭 컨텍스트 메뉴 추가** (`veridex-pc/src/app.rs`)
+  - 저장된 명함 목록 항목에 마우스 오른쪽 버튼 클릭 시 해당 명함을 자동 선택하고 다음 작업을 즉시 실행할 수 있는 팝업 메뉴 제공:
+    - **편집·열람**: `편집...`, `원본 명함 크게 보기`, `영역·테마 정밀 보정`
+    - **추출**: `앞면 정보 다시 추출 (OCR/AI)`, `뒷면 외국어 다시 추출 (OCR/AI)`, `vCard (.vcf)로 추출...`, `CSV (.csv)로 추출...`, `연락처 텍스트 복사`
+    - **출력**: `명함 출력 (인쇄)...`, `출력용 문서 저장 (.html)...`
+    - **삭제**: `항목 삭제` (안전 삭제 확인 모달 연동)
+  - `format_card_clipboard_summary` 확장 필드 클립보드 요약 포맷터 및 단위 테스트 추가
+- **A4 인쇄 최적화 자립형 HTML 명함 출력 엔진** (`veridex-sync/src/export.rs`)
+  - `render_printable_card_html` / `export_printable_card_html` 추가: 로고·인물 사진·원본 앞/뒷면 이미지를 Base64로 내장하고 모든 텍스트를 HTML 이스케이프 처리하며, 명함 대표 색상 헤더·확장 인적사항·외국어 신상명세·중요 강조 누적 메모를 A4 `@media print` 레이아웃으로 출력
+  - `[명함 출력 (인쇄)...]` 선택 시 시스템 브라우저에서 인쇄 대화상자를 즉시 호출해 프린터 출력 및 PDF 저장 지원
+  - HTML 이스케이프·에셋 내장·중요 메모 강조·자동 인쇄 스크립트 단위 테스트 추가
+- `releases/v1.2.4/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.2.3] - 2027-01-01
 ### 추가 및 개선
 - **일괄 처리 정밀 모드 옵션 추가** (`veridex-pc/src/batch_modal.rs`, `settings_modal.rs`, `app.rs`)

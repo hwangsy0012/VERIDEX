@@ -14,7 +14,8 @@ pub mod sync_engine;
 pub use assets::{atomic_write, sha256_hex, validate_asset_filename, AssetStore};
 pub use error::{Result, SyncError};
 pub use export::{
-    export_backup_zip, export_csv, export_vcard, restore_backup_zip, BackupManifest, RestoreReport,
+    export_backup_zip, export_csv, export_printable_card_html, export_vcard,
+    render_printable_card_html, restore_backup_zip, BackupManifest, RestoreReport,
 };
 pub use folder_remote::LocalFolderRemoteStorage;
 pub use gdrive::{DriveFileMeta, GoogleDriveClient};
