@@ -4,6 +4,7 @@ pub mod assets;
 pub mod background;
 pub mod local_ocr;
 pub mod ocr;
+pub mod parser;
 pub mod preprocess;
 pub mod theme;
 pub mod types;
@@ -17,6 +18,7 @@ pub use local_ocr::{extract_local, run_local_ocr};
 pub use ocr::{
     AiProviderConfig, AiProviderKind, ExtractionMode, ExtractionResult, OcrLine, OcrWord,
 };
+pub use parser::{parse_ocr_lines, parse_raw_text};
 pub use preprocess::{
     auto_rectify, detect_card_quad, full_frame_quad, order_quad, rectify_perspective, rotate_90,
 };

@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.3.1] - 2026-12-31
+### Added
+- Pure-Rust Korean & English business card field parser (`veridex-vision/src/parser.rs`) extracting emails, websites, mobiles/phones/faxes, Korean/English addresses, corporate/legal/studio suffixes, departments, executive titles, spaced Hangul names (`홍 길 동` → `홍길동`), and English sub-names using bbox prominence.
+- Connected `parse_ocr_lines` into `extract_local` pipeline.
+- 8 comprehensive unit tests covering diverse Korean/English/mixed layouts.
+
 ## [0.3.0] - 2026-12-31
 ### Added
 - Shared dual-mode OCR types (`OcrWord`, `OcrLine`, `ExtractionMode`, `AiProviderKind`, `AiProviderConfig`, `ExtractionResult`) (`ocr.rs`).

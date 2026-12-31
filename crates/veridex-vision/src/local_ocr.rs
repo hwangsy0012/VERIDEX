@@ -4,10 +4,10 @@ use image::DynamicImage;
 
 use crate::assets::detect_and_extract_assets;
 use crate::ocr::{ExtractionResult, OcrLine, OcrWord};
+use crate::parser::parse_ocr_lines;
 use crate::preprocess::auto_rectify;
 use crate::theme::analyze_visual_theme;
 use crate::types::{NormRect, Result, VisionError};
-use veridex_core::ContactProfile;
 
 /// Runs local OCR on `image` and returns recognized lines with normalized bounding boxes.
 #[cfg(windows)]
@@ -193,15 +193,7 @@ pub fn extract_local(raw_image: &DynamicImage) -> ExtractionResult {
     let visual_theme = analyze_visual_theme(&rectified, &text_rects);
     let assets = detect_and_extract_assets(&rectified, &text_rects, None, None);
 
-    let raw_ocr_text = ocr_lines
-        .iter()
-        .map(|l| l.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let profile = ContactProfile {
-        raw_ocr_text,
-        ..Default::default()
-    };
+    let profile = parse_ocr_lines(&ocr_lines);
 
     ExtractionResult {
         rectified_image: rectified,
