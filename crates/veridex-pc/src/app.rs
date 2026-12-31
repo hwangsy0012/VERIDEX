@@ -25,7 +25,7 @@ use crate::form_modal::{
 };
 use crate::memo_panel::{MemoAction, MemoPanelState};
 use crate::samples::build_sample_cards;
-use crate::settings_modal::{SettingsAction, SettingsModalState, SyncSettings};
+use crate::settings_modal::{SettingsAction, SettingsModalState, SyncMode, SyncSettings};
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
 use crate::textures::{card_asset_key, encode_png, TextureCache};
 use crate::theme::{apply_executive_theme, Palette, ThemeMode};
@@ -67,6 +67,8 @@ pub struct VeridexApp {
     sync_settings: SyncSettings,
     auto_extract_on_import: bool,
     extracting: bool,
+    syncing: bool,
+    last_synced_at: Option<chrono::DateTime<chrono::Local>>,
     compare_original: bool,
     emphasize_bg: bool,
     started_at: Instant,
@@ -130,6 +132,12 @@ impl VeridexApp {
             .map(|v| v != "false")
             .unwrap_or(true);
 
+        let initial_sync_status = if sync_settings.mode == SyncMode::Disabled {
+            SyncStatus::LocalOnly { dirty_count }
+        } else {
+            SyncStatus::Pending { dirty_count }
+        };
+
         Self {
             repo,
             async_bus,
@@ -142,7 +150,7 @@ impl VeridexApp {
             sort_order: SortOrder::UpdatedDesc,
             theme_mode,
             toasts: ToastQueue::new(),
-            sync_status: SyncStatus::LocalOnly { dirty_count },
+            sync_status: initial_sync_status,
             form_draft: None,
             delete_confirm_id: None,
             viewer: None,
@@ -153,6 +161,8 @@ impl VeridexApp {
             sync_settings,
             auto_extract_on_import,
             extracting: false,
+            syncing: false,
+            last_synced_at: None,
             compare_original: false,
             emphasize_bg: false,
             started_at: Instant::now(),
@@ -174,8 +184,7 @@ impl VeridexApp {
                 } else {
                     self.selected_card_id = self.cards.first().map(|c| c.id.clone());
                 }
-                let dirty_count = self.repo.dirty_card_count().unwrap_or(0);
-                self.sync_status = SyncStatus::LocalOnly { dirty_count };
+                self.refresh_sync_status();
             }
             Err(err) => {
                 warn!(error = %err, "Failed to reload cards");
@@ -183,6 +192,46 @@ impl VeridexApp {
                     .push(ToastKind::Error, format!("목록 불러오기 실패: {err}"));
             }
         }
+    }
+
+    fn refresh_sync_status(&mut self) {
+        if self.syncing {
+            self.sync_status = SyncStatus::Syncing;
+            return;
+        }
+        let dirty_count = self.repo.dirty_card_count().unwrap_or(0);
+        if self.sync_settings.mode == SyncMode::Disabled {
+            self.sync_status = SyncStatus::LocalOnly { dirty_count };
+        } else if dirty_count > 0 {
+            self.sync_status = SyncStatus::Pending { dirty_count };
+        } else {
+            let label = self
+                .last_synced_at
+                .map(|dt| dt.format("%H:%M").to_string())
+                .unwrap_or_default();
+            self.sync_status = SyncStatus::Synced {
+                last_synced_label: label,
+            };
+        }
+    }
+
+    fn trigger_sync(&mut self) {
+        if self.syncing {
+            return;
+        }
+        if self.sync_settings.mode == SyncMode::Disabled {
+            self.toasts.push(
+                ToastKind::Info,
+                "설정 → Google Drive 동기화 탭에서 폴더 또는 계정을 먼저 지정하세요.",
+            );
+            return;
+        }
+        self.syncing = true;
+        self.sync_status = SyncStatus::Syncing;
+        self.async_bus.send(BackgroundCommand::SyncNow {
+            data_dir: self.repo.data_dir().to_path_buf(),
+            sync_settings: self.sync_settings.clone(),
+        });
     }
 
     fn refresh_search(&mut self) {
@@ -529,6 +578,52 @@ impl VeridexApp {
                             .push(ToastKind::Success, "로컬 OCR 및 로고·배경 추출 완료!");
                     }
                 }
+                BackgroundEvent::SyncFinished(res) => {
+                    self.syncing = false;
+                    match res {
+                        Ok((report, folder_id_opt)) => {
+                            if let Some(fid) = folder_id_opt {
+                                if self.sync_settings.gdrive_folder_id.as_deref() != Some(&fid) {
+                                    self.sync_settings.gdrive_folder_id = Some(fid);
+                                    if let Ok(json) = serde_json::to_string(&self.sync_settings) {
+                                        let _ = self.repo.set_setting("sync_settings_json", &json);
+                                    }
+                                }
+                            }
+                            self.last_synced_at = Some(chrono::Local::now());
+                            self.textures.clear();
+                            self.reload_cards();
+                            self.toasts.push(ToastKind::Success, report.summary_ko());
+                        }
+                        Err(err) => {
+                            self.sync_status = SyncStatus::Error(err.clone());
+                            self.toasts.push(ToastKind::Error, err);
+                        }
+                    }
+                }
+                BackgroundEvent::GoogleDriveConnected {
+                    folder_id,
+                    folder_name,
+                } => {
+                    self.sync_settings.gdrive_folder_id = Some(folder_id);
+                    self.sync_settings.gdrive_folder_name = folder_name.clone();
+                    if let Ok(json) = serde_json::to_string(&self.sync_settings) {
+                        let _ = self.repo.set_setting("sync_settings_json", &json);
+                    }
+                    if let Some(modal) = self.settings_modal.as_mut() {
+                        modal.gdrive_connected = true;
+                        modal.sync_settings.gdrive_folder_id =
+                            self.sync_settings.gdrive_folder_id.clone();
+                    }
+                    self.toasts.push(
+                        ToastKind::Success,
+                        format!("Google Drive '{folder_name}' 폴더에 연결되었습니다."),
+                    );
+                }
+                BackgroundEvent::GoogleDriveAuthFailed(err) => {
+                    self.toasts
+                        .push(ToastKind::Error, format!("Google 계정 연결 실패: {err}"));
+                }
                 BackgroundEvent::StatusMessage(msg) => self.toasts.push(ToastKind::Info, msg),
             }
         }
@@ -595,6 +690,13 @@ impl VeridexApp {
                     }
                 }
             }
+        }
+        // Ctrl+S quick sync (when no text input or form modal is focused)
+        let sync_pressed = !wants_kb
+            && self.form_draft.is_none()
+            && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S));
+        if sync_pressed {
+            self.trigger_sync();
         }
         let _ = p;
     }
@@ -769,18 +871,39 @@ impl VeridexApp {
                             let _ = self.repo.set_setting("theme_mode", mode_str);
                         }
 
-                        egui::Frame::new()
+                        let sync_btn_label = match &self.sync_status {
+                            SyncStatus::Syncing => "동기화 중...",
+                            SyncStatus::Error(_) => "재시도",
+                            _ => "동기화",
+                        };
+                        let sync_enabled = !self.syncing;
+                        if ui
+                            .add_enabled(sync_enabled, egui::Button::new(sync_btn_label))
+                            .on_hover_text("클라우드 동기화 실행 (Ctrl+S)")
+                            .clicked()
+                        {
+                            self.trigger_sync();
+                        }
+
+                        let dot_color = self.sync_status.dot_color(p);
+                        let status_frame = egui::Frame::new()
                             .fill(p.surface_elevated)
                             .stroke(Stroke::new(1.0_f32, p.border))
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(Margin::symmetric(10, 4))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(format!("● {}", self.sync_status.label()))
-                                        .size(11.5)
-                                        .color(p.text_secondary),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("●").size(10.5).color(dot_color));
+                                    ui.label(
+                                        RichText::new(self.sync_status.label())
+                                            .size(11.5)
+                                            .color(p.text_secondary),
+                                    );
+                                });
                             });
+                        if let SyncStatus::Error(ref err) = self.sync_status {
+                            status_frame.response.on_hover_text(err);
+                        }
 
                         if ui
                             .button("샘플 명함 추가")
@@ -1888,6 +2011,7 @@ impl VeridexApp {
                 if let Ok(json) = serde_json::to_string(&ss) {
                     let _ = self.repo.set_setting("sync_settings_json", &json);
                 }
+                self.refresh_sync_status();
                 self.toasts
                     .push(ToastKind::Success, "동기화 설정을 저장했습니다.");
                 self.settings_modal = Some(modal);
@@ -1897,17 +2021,32 @@ impl VeridexApp {
                 client_secret,
                 folder_name,
             } => {
-                let _ = store_secret(veridex_sync::KEY_GDRIVE_CLIENT_ID, &client_id);
-                if !client_secret.trim().is_empty() {
-                    let _ = store_secret(veridex_sync::KEY_GDRIVE_CLIENT_SECRET, &client_secret);
+                if client_id.trim().is_empty() {
+                    self.toasts
+                        .push(ToastKind::Warning, "Google OAuth Client ID를 입력하세요.");
+                    self.settings_modal = Some(modal);
+                } else {
+                    let _ = store_secret(veridex_sync::KEY_GDRIVE_CLIENT_ID, &client_id);
+                    if !client_secret.trim().is_empty() {
+                        let _ =
+                            store_secret(veridex_sync::KEY_GDRIVE_CLIENT_SECRET, &client_secret);
+                    }
+                    self.sync_settings.gdrive_client_id = client_id.clone();
+                    self.sync_settings.gdrive_folder_name = folder_name.clone();
+                    if let Ok(json) = serde_json::to_string(&self.sync_settings) {
+                        let _ = self.repo.set_setting("sync_settings_json", &json);
+                    }
+                    self.async_bus.send(BackgroundCommand::ConnectGoogleDrive {
+                        client_id,
+                        client_secret,
+                        folder_name,
+                    });
+                    self.toasts.push(
+                        ToastKind::Info,
+                        "브라우저에서 Google 계정 로그인을 완료하세요...",
+                    );
+                    self.settings_modal = Some(modal);
                 }
-                self.sync_settings.gdrive_client_id = client_id;
-                self.sync_settings.gdrive_folder_name = folder_name;
-                self.toasts.push(
-                    ToastKind::Info,
-                    "OAuth 자격 증명을 저장했습니다. 다음 버전(v0.7.3)에서 자동 연결됩니다.",
-                );
-                self.settings_modal = Some(modal);
             }
             SettingsAction::DisconnectGoogleDrive => {
                 let _ = delete_secret(veridex_sync::KEY_GDRIVE_REFRESH_TOKEN);

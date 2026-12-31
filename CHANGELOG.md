@@ -3,6 +3,15 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.7.3] - 2026-12-31
+### 추가
+- 실시간 비동기 클라우드 동기화 상태 UI 및 오프라인 큐 연동 (`state.rs`, `async_bus.rs`, `app.rs`)
+  - `SyncStatus`: `로컬 전용` / `미동기화 변경 N건` / `동기화 중...` / `동기화 완료 (HH:MM)` / `동기화 오류 — 재시도`
+  - 상단 툴바 `[동기화]` / `[재시도]` 버튼 및 `Ctrl+S` 단축키 지원
+  - Google OAuth 2.0 Loopback PKCE 대화형 로그인(`ConnectGoogleDrive`) 및 원격 `Veridex` 폴더 자동 생성/연동
+  - `spawn_blocking` 기반 격리 실행으로 SQLite I/O가 UI/Tokio 워커를 블로킹하지 않도록 처리
+  - 동기화 완료 시 `TextureCache::clear()`를 호출하여 원격 갱신 이미지를 즉시 반영
+
 ## [0.7.2] - 2026-12-31
 ### 추가
 - 양방향 델타 동기화 엔진(`veridex-sync/src/sync_engine.rs`) 구현

@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 pub enum ToastKind {
     Info,
     Success,
-    #[allow(dead_code)]
     Warning,
     Error,
 }
@@ -64,19 +63,38 @@ impl ToastQueue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncStatus {
-    LocalOnly {
-        dirty_count: usize,
-    },
-    #[allow(dead_code)]
-    Synced,
+    LocalOnly { dirty_count: usize },
+    Pending { dirty_count: usize },
+    Syncing,
+    Synced { last_synced_label: String },
+    Error(String),
 }
 
 impl SyncStatus {
     pub fn label(&self) -> String {
         match self {
-            Self::LocalOnly { dirty_count: 0 } => "로컬 저장소 준비됨".to_string(),
-            Self::LocalOnly { dirty_count } => format!("로컬 저장 (미동기화 {dirty_count}건)"),
-            Self::Synced => "Google Drive 동기화 완료".to_string(),
+            Self::LocalOnly { dirty_count: 0 } => "로컬 전용 (준비됨)".to_string(),
+            Self::LocalOnly { dirty_count } => format!("로컬 전용 ({dirty_count}건 저장됨)"),
+            Self::Pending { dirty_count } => format!("미동기화 변경 {dirty_count}건"),
+            Self::Syncing => "동기화 중...".to_string(),
+            Self::Synced { last_synced_label } => {
+                if last_synced_label.is_empty() {
+                    "동기화 완료".to_string()
+                } else {
+                    format!("동기화 완료 ({last_synced_label})")
+                }
+            }
+            Self::Error(_) => "동기화 오류 — 재시도".to_string(),
+        }
+    }
+
+    pub fn dot_color(&self, p: crate::theme::Palette) -> egui::Color32 {
+        match self {
+            Self::LocalOnly { .. } => p.text_muted,
+            Self::Pending { .. } => p.important_border,
+            Self::Syncing => p.accent_gold,
+            Self::Synced { .. } => p.success,
+            Self::Error(_) => p.danger,
         }
     }
 }

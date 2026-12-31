@@ -81,6 +81,12 @@ impl TextureCache {
         self.order.retain(|k| k != key);
     }
 
+    /// Clears all cached textures (e.g., after remote sync updates assets).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
     fn insert(&mut self, key: String, handle: TextureHandle) {
         if self.entries.contains_key(&key) {
             self.order.retain(|k| k != &key);
