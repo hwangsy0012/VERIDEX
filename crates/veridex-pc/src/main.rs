@@ -6,6 +6,7 @@ mod card_visual;
 mod crop_editor;
 mod fonts;
 mod form_modal;
+mod memo_panel;
 mod samples;
 mod settings_modal;
 mod state;

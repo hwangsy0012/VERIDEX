@@ -3,6 +3,11 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.5.0] - 2026-12-31
+### Added
+- Dedicated cumulative memo panel (`memo_panel.rs`) rendered seamlessly directly below the contact profile section.
+- Full memo composer (field tag dropdown, importance toggle, Enter-to-add shortcut), inline memo editing, and soft delete persisted via `LocalRepository`.
+
 ## [0.4.2] - 2026-12-31
 ### Added
 - WCAG auto-contrast readability scrim layered between GPU background texture/gradient and card typography.

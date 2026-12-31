@@ -20,6 +20,7 @@ use crate::fonts::{bold_family, configure_korean_fonts, extrabold_family};
 use crate::form_modal::{
     pick_image_file, render_extra_fields_editor, render_multi_field, CardFormDraft,
 };
+use crate::memo_panel::{MemoAction, MemoPanelState};
 use crate::samples::build_sample_cards;
 use crate::settings_modal::{SettingsAction, SettingsModalState};
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
@@ -56,6 +57,7 @@ pub struct VeridexApp {
     viewer: Option<OriginalViewerState>,
     crop_inspector: Option<CropInspectorState>,
     settings_modal: Option<SettingsModalState>,
+    memo_panel: MemoPanelState,
     ai_config: AiProviderConfig,
     auto_extract_on_import: bool,
     extracting: bool,
@@ -123,6 +125,7 @@ impl VeridexApp {
             viewer: None,
             crop_inspector: None,
             settings_modal: None,
+            memo_panel: MemoPanelState::default(),
             ai_config,
             auto_extract_on_import,
             extracting: false,
@@ -1383,86 +1386,75 @@ impl VeridexApp {
                         ui.add_space(16.0);
 
                         // Cumulative Memos Directly Underneath Profile
-                        egui::Frame::new()
-                            .fill(p.surface_bg)
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(18))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(format!(
-                                        "누적 메모 ({}건)",
-                                        card.active_memo_count()
-                                    ))
-                                    .family(bold_family())
-                                    .size(14.5)
-                                    .color(p.text_primary),
-                                );
-                                ui.add_space(8.0);
-                                for memo in card.active_memos() {
-                                    let bg = if memo.is_important {
-                                        p.important_bg
-                                    } else {
-                                        p.surface_elevated
-                                    };
-                                    let stroke = if memo.is_important {
-                                        p.important_border
-                                    } else {
-                                        p.border_subtle
-                                    };
-                                    let mut checked = memo.is_important;
-                                    egui::Frame::new()
-                                        .fill(bg)
-                                        .stroke(Stroke::new(1.0_f32, stroke))
-                                        .corner_radius(CornerRadius::same(6))
-                                        .inner_margin(Margin::symmetric(10, 8))
-                                        .show(ui, |ui| {
-                                            ui.set_min_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                if ui.checkbox(&mut checked, "").changed()
-                                                    && self
-                                                        .repo
-                                                        .set_memo_important(
-                                                            &card.id,
-                                                            &memo.id,
-                                                            checked,
-                                                            "pc-windows",
-                                                        )
-                                                        .is_ok()
-                                                {
-                                                    self.reload_cards();
-                                                }
-                                                let tag_text =
-                                                    format!("[{}]", memo.field_tag.label_ko());
-                                                let tag_rich = if memo.is_important {
-                                                    RichText::new(tag_text)
-                                                        .family(bold_family())
-                                                        .size(12.0)
-                                                        .color(p.important_border)
-                                                } else {
-                                                    RichText::new(tag_text)
-                                                        .size(12.0)
-                                                        .color(p.text_muted)
-                                                };
-                                                ui.label(tag_rich);
-
-                                                let body = if memo.is_important {
-                                                    RichText::new(&memo.content)
-                                                        .family(bold_family())
-                                                        .size(13.0)
-                                                        .color(p.text_primary)
-                                                } else {
-                                                    RichText::new(&memo.content)
-                                                        .size(13.0)
-                                                        .color(p.text_secondary)
-                                                };
-                                                ui.label(body);
-                                            });
-                                        });
-                                    ui.add_space(5.0);
+                        match self.memo_panel.render(ui, &card, p) {
+                            MemoAction::None => {}
+                            MemoAction::Add {
+                                card_id,
+                                tag,
+                                content,
+                                is_important,
+                            } => {
+                                if self
+                                    .repo
+                                    .add_memo(&card_id, tag, content, is_important, "pc-windows")
+                                    .is_ok()
+                                {
+                                    self.reload_cards();
+                                    self.toasts.push(ToastKind::Success, "메모를 추가했습니다.");
                                 }
-                            });
+                            }
+                            MemoAction::ToggleImportant {
+                                card_id,
+                                memo_id,
+                                is_important,
+                            } => {
+                                if self
+                                    .repo
+                                    .set_memo_important(
+                                        &card_id,
+                                        &memo_id,
+                                        is_important,
+                                        "pc-windows",
+                                    )
+                                    .is_ok()
+                                {
+                                    self.reload_cards();
+                                }
+                            }
+                            MemoAction::Update {
+                                card_id,
+                                memo_id,
+                                tag,
+                                content,
+                                is_important,
+                            } => {
+                                if self
+                                    .repo
+                                    .update_memo(
+                                        &card_id,
+                                        &memo_id,
+                                        tag,
+                                        content,
+                                        is_important,
+                                        "pc-windows",
+                                    )
+                                    .is_ok()
+                                {
+                                    self.reload_cards();
+                                    self.toasts.push(ToastKind::Success, "메모를 수정했습니다.");
+                                }
+                            }
+                            MemoAction::Delete { card_id, memo_id } => {
+                                if self
+                                    .repo
+                                    .delete_memo(&card_id, &memo_id, "pc-windows")
+                                    .is_ok()
+                                {
+                                    self.reload_cards();
+                                    self.toasts.push(ToastKind::Info, "메모를 삭제했습니다.");
+                                }
+                            }
+                        }
                     });
             });
     }
