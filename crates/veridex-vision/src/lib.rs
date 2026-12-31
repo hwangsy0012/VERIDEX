@@ -1,5 +1,6 @@
 //! VERIDEX vision and dual-mode OCR library.
 
+pub mod ai_ocr;
 pub mod assets;
 pub mod background;
 pub mod local_ocr;
@@ -9,6 +10,10 @@ pub mod preprocess;
 pub mod theme;
 pub mod types;
 
+pub use ai_ocr::{
+    build_gemini_request_body, build_openai_request_body, extract_business_card, extract_with_ai,
+    parse_ai_bbox, parse_ai_json_into_result, strip_markdown_fences,
+};
 pub use assets::{
     crop_norm_rect, detect_and_extract_assets, generate_sample_artwork, make_transparent_logo,
     ExtractedVisualAssets, SampleArtwork,

@@ -3,6 +3,13 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.3.2] - 2026-12-31
+### Added
+- Multimodal AI Vision extractor (`veridex-vision/src/ai_ocr.rs`) supporting Google Gemini Vision and OpenAI-compatible endpoints via `reqwest` (`rustls-tls`).
+- Robust markdown-fence stripping, `[ymin, xmin, ymax, xmax]` 0..1000 vs 0..1 bounding box conversion, and hybrid fusion with local high-res logo/portrait cropping and background inpainting.
+- Unified dual-mode orchestrator (`extract_business_card`) with automatic fallback to Local Mode on API error or missing API key.
+- Unit tests for Gemini/OpenAI payload generation and fenced JSON parsing.
+
 ## [0.3.1] - 2026-12-31
 ### Added
 - Pure-Rust Korean & English business card field parser (`veridex-vision/src/parser.rs`) extracting emails, websites, mobiles/phones/faxes, Korean/English addresses, corporate/legal/studio suffixes, departments, executive titles, spaced Hangul names (`홍 길 동` → `홍길동`), and English sub-names using bbox prominence.
