@@ -16,7 +16,8 @@ pub use ai_ocr::{
     build_gemini_request_body, build_gemini_sheet_request_body, build_openai_request_body,
     extract_business_card, extract_gemini_text_and_usage, extract_sheet_with_ai, extract_with_ai,
     parse_ai_bbox, parse_ai_json_into_result, parse_ai_sheet_json_into_result,
-    strip_markdown_fences, SheetAiCardResult, SheetAiExtractionResult,
+    strip_markdown_fences, test_ai_connection, AiConnectionTestReport, SheetAiCardResult,
+    SheetAiExtractionResult,
 };
 pub use assets::{
     crop_norm_rect, detect_and_extract_assets, generate_sample_artwork, make_transparent_logo,

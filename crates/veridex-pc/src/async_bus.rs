@@ -10,8 +10,8 @@ use veridex_sync::{
     LocalFolderRemoteStorage, LocalRepository, RemoteBackend, SyncReport, KEY_GDRIVE_CLIENT_SECRET,
 };
 use veridex_vision::{
-    extract_business_card, extract_sheet_with_ai, AiProviderConfig, ExtractionResult,
-    SheetAiExtractionResult, MAX_CARDS_PER_SHEET,
+    extract_business_card, extract_sheet_with_ai, test_ai_connection, AiConnectionTestReport,
+    AiProviderConfig, ExtractionResult, SheetAiExtractionResult, MAX_CARDS_PER_SHEET,
 };
 
 use crate::settings_modal::{SyncMode, SyncSettings};
@@ -43,6 +43,10 @@ pub enum BackgroundCommand {
         config: AiProviderConfig,
         api_key: Option<String>,
     },
+    TestAiConnection {
+        config: AiProviderConfig,
+        api_key: Option<String>,
+    },
     SyncNow {
         data_dir: PathBuf,
         sync_settings: SyncSettings,
@@ -71,6 +75,7 @@ pub enum BackgroundEvent {
         source_image: Box<DynamicImage>,
         result: Result<SheetAiExtractionResult, String>,
     },
+    AiConnectionTested(AiConnectionTestReport),
     SyncFinished(Result<(SyncReport, Option<String>), String>),
     GoogleDriveConnected {
         folder_id: String,
@@ -82,8 +87,8 @@ pub enum BackgroundEvent {
 
 /// Owns a multi-threaded Tokio runtime and typed channels to the UI.
 pub struct AsyncBus {
-    _runtime: tokio::runtime::Runtime,
-    cmd_tx: Sender<BackgroundCommand>,
+    runtime: Option<tokio::runtime::Runtime>,
+    cmd_tx: Option<Sender<BackgroundCommand>>,
     event_rx: Receiver<BackgroundEvent>,
 }
 
@@ -184,6 +189,15 @@ impl AsyncBus {
                             ctx_clone.request_repaint();
                         });
                     }
+                    BackgroundCommand::TestAiConnection { config, api_key } => {
+                        let tx = event_tx.clone();
+                        let ctx_clone = ctx.clone();
+                        handle.spawn(async move {
+                            let report = test_ai_connection(&config, api_key.as_deref()).await;
+                            let _ = tx.send(BackgroundEvent::AiConnectionTested(report));
+                            ctx_clone.request_repaint();
+                        });
+                    }
                     BackgroundCommand::SyncNow {
                         data_dir,
                         sync_settings,
@@ -233,14 +247,29 @@ impl AsyncBus {
         });
 
         Self {
-            _runtime: runtime,
-            cmd_tx,
+            runtime: Some(runtime),
+            cmd_tx: Some(cmd_tx),
             event_rx,
         }
     }
 
     pub fn send(&self, cmd: BackgroundCommand) {
-        let _ = self.cmd_tx.send(cmd);
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    /// Signals the worker dispatcher to stop and shuts down the Tokio runtime without blocking.
+    ///
+    /// Dropping a `tokio::runtime::Runtime` normally waits indefinitely for every active
+    /// `spawn_blocking` thread and in-flight HTTP task, which freezes the GUI window on close.
+    pub fn shutdown_fast(&mut self) {
+        if let Some(tx) = self.cmd_tx.take() {
+            let _ = tx.send(BackgroundCommand::Shutdown);
+        }
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
+        }
     }
 
     pub fn try_recv_all(&self) -> Vec<BackgroundEvent> {
@@ -343,6 +372,38 @@ async fn run_oauth_connect(
 
 impl Drop for AsyncBus {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(BackgroundCommand::Shutdown);
+        self.shutdown_fast();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn shutdown_fast_returns_immediately_with_active_blocking_task() {
+        let mut bus = AsyncBus::new(egui::Context::default());
+        let (started_tx, started_rx) = mpsc::channel();
+        if let Some(rt) = bus.runtime.as_ref() {
+            rt.spawn_blocking(move || {
+                let _ = started_tx.send(());
+                std::thread::sleep(Duration::from_secs(3));
+            });
+        }
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("blocking task should start");
+
+        let t0 = Instant::now();
+        bus.shutdown_fast();
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "shutdown_fast blocked too long: {elapsed:?}"
+        );
+        // Calling shutdown_fast again is safe and idempotent.
+        bus.shutdown_fast();
     }
 }

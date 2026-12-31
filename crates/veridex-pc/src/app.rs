@@ -878,6 +878,19 @@ impl VeridexApp {
                         self.dispatch_batch_item(jid, ni, img);
                     }
                 }
+                BackgroundEvent::AiConnectionTested(report) => {
+                    let kind = if report.ok {
+                        ToastKind::Success
+                    } else {
+                        ToastKind::Warning
+                    };
+                    let msg = format!("외부 AI 연결 확인: {}", report.summary_ko);
+                    if let Some(modal) = self.settings_modal.as_mut() {
+                        modal.testing_ai_connection = false;
+                        modal.ai_test_report = Some(report);
+                    }
+                    self.toasts.push(kind, msg);
+                }
                 BackgroundEvent::SyncFinished(res) => {
                     self.syncing = false;
                     match res {
@@ -3798,6 +3811,19 @@ impl VeridexApp {
                     .push(ToastKind::Info, "저장된 API 키를 삭제했습니다.");
                 self.settings_modal = Some(modal);
             }
+            SettingsAction::TestAiConnection {
+                config,
+                api_key_override,
+            } => {
+                let api_key = api_key_override
+                    .filter(|k| !k.trim().is_empty())
+                    .or_else(|| load_secret(KEY_AI_API));
+                modal.testing_ai_connection = true;
+                modal.ai_test_report = None;
+                self.async_bus
+                    .send(BackgroundCommand::TestAiConnection { config, api_key });
+                self.settings_modal = Some(modal);
+            }
             SettingsAction::SaveAiConfig(cfg, auto_ext, batch_prec) => {
                 self.ai_config = cfg.clone();
                 self.auto_extract_on_import = auto_ext;
@@ -4243,6 +4269,9 @@ impl Palette {
 
 impl eframe::App for VeridexApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.async_bus.shutdown_fast();
+        }
         self.frames_rendered += 1;
         self.process_events();
 
@@ -4272,6 +4301,11 @@ impl eframe::App for VeridexApp {
         self.render_delete_confirm(ctx, p);
         self.handle_file_drop_and_paste(ctx, p);
         self.render_toasts(ctx, p);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.async_bus.shutdown_fast();
+        self.textures.clear();
     }
 }
 

@@ -25,6 +25,7 @@ const SINGLE_CARD_JPEG_QUALITY: u8 = 90;
 const SHEET_MAX_DIM: u32 = 2200;
 const SHEET_JPEG_QUALITY: u8 = 88;
 const HTTP_TIMEOUT_SECS: u64 = 90;
+const CONNECTION_TEST_TIMEOUT_SECS: u64 = 15;
 const MAX_RETRY_ATTEMPTS: usize = 3;
 
 const EXTRACTION_PROMPT: &str = r##"Analyze this business card image carefully and return STRICT JSON only (no markdown fences).
@@ -843,6 +844,255 @@ pub async fn extract_sheet_with_ai(
     parse_ai_sheet_json_into_result(sheet_image, &text_json, max_cards, usage)
 }
 
+/// Structured diagnostic result produced by [`test_ai_connection`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiConnectionTestReport {
+    pub ok: bool,
+    pub provider: AiProviderKind,
+    pub model: String,
+    pub endpoint: String,
+    pub status_code: Option<u16>,
+    pub latency_ms: u64,
+    pub summary_ko: String,
+    pub detail_ko: String,
+}
+
+fn scrub_secret(text: &str, secret: &str) -> String {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return text.to_string();
+    }
+    text.replace(trimmed, "***")
+}
+
+/// Maps an HTTP error status from an external AI endpoint to a clear Korean diagnostic pair
+/// `(summary_ko, detail_ko)`. Never includes API keys.
+pub fn classify_connection_http_error(
+    status: u16,
+    provider: AiProviderKind,
+    model: &str,
+    body_snippet: &str,
+) -> (String, String) {
+    let clean_snippet: String = body_snippet
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(180)
+        .collect();
+    let suffix = if clean_snippet.is_empty() {
+        String::new()
+    } else {
+        format!("\n서버 응답: {clean_snippet}")
+    };
+
+    match status {
+        402 => (
+            "결제·크레딧 소진 (HTTP 402)".to_string(),
+            format!(
+                "선불 크레딧 또는 결제 한도가 소진되었습니다. 결제 상태를 확인하세요 (Google AI Studio: aistudio.google.com/billing).{suffix}"
+            ),
+        ),
+        401 | 403 => (
+            format!("인증 실패 (HTTP {status})"),
+            format!(
+                "API 키가 유효하지 않거나 해당 모델/API에 접근 권한이 없습니다. 키 값과 권한 설정을 확인하세요.{suffix}"
+            ),
+        ),
+        404 => (
+            "모델 또는 엔드포인트 오류 (HTTP 404)".to_string(),
+            format!(
+                "{}에서 모델('{model}') 또는 엔드포인트 경로를 찾을 수 없습니다. 모델명과 엔드포인트 URL을 확인하세요.{suffix}",
+                provider.label_ko()
+            ),
+        ),
+        429 => (
+            "호출 한도 초과 (HTTP 429)".to_string(),
+            format!(
+                "요청 속도 제한(Rate Limit) 또는 할당량을 초과했습니다. 잠시 후 다시 시도하거나 할당량을 확인하세요.{suffix}"
+            ),
+        ),
+        500..=599 => (
+            format!("AI 서버 오류 (HTTP {status})"),
+            format!(
+                "외부 AI 제공자 서버에 일시적인 오류가 발생했습니다. 잠시 후 다시 시도하세요.{suffix}"
+            ),
+        ),
+        _ => (
+            format!("연결 실패 (HTTP {status})"),
+            format!("외부 AI 요청이 거부되었습니다.{suffix}"),
+        ),
+    }
+}
+
+/// Sends a lightweight, single-shot (15s timeout, no retry) request to verify external AI
+/// connectivity, authentication, model availability, and billing status.
+pub async fn test_ai_connection(
+    config: &AiProviderConfig,
+    api_key: Option<&str>,
+) -> AiConnectionTestReport {
+    let model = if config.model.trim().is_empty() {
+        config.provider.default_model().to_string()
+    } else {
+        config.model.trim().to_string()
+    };
+    let endpoint = if config.endpoint.trim().is_empty() {
+        config.provider.default_endpoint().to_string()
+    } else {
+        config.endpoint.trim().trim_end_matches('/').to_string()
+    };
+
+    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+        return AiConnectionTestReport {
+            ok: false,
+            provider: config.provider,
+            model,
+            endpoint,
+            status_code: None,
+            latency_ms: 0,
+            summary_ko: "엔드포인트 URL 형식 오류".to_string(),
+            detail_ko: "엔드포인트는 http:// 또는 https:// 로 시작하는 전체 URL이어야 합니다."
+                .to_string(),
+        };
+    }
+
+    let key = api_key.unwrap_or("").trim();
+    if key.is_empty() {
+        return AiConnectionTestReport {
+            ok: false,
+            provider: config.provider,
+            model,
+            endpoint,
+            status_code: None,
+            latency_ms: 0,
+            summary_ko: "API 키 미등록".to_string(),
+            detail_ko: "API 키를 입력하거나 OS 보안 키체인에 저장한 뒤 다시 확인하세요."
+                .to_string(),
+        };
+    }
+
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(CONNECTION_TEST_TIMEOUT_SECS))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return AiConnectionTestReport {
+                ok: false,
+                provider: config.provider,
+                model,
+                endpoint,
+                status_code: None,
+                latency_ms: 0,
+                summary_ko: "HTTP 클라이언트 초기화 실패".to_string(),
+                detail_ko: scrub_secret(&err.to_string(), key),
+            };
+        }
+    };
+
+    let (url, auth_header, body) = match config.provider {
+        AiProviderKind::Gemini => (
+            format!("{endpoint}/models/{model}:generateContent"),
+            ("x-goog-api-key", key.to_string()),
+            json!({
+                "contents": [{
+                    "parts": [{ "text": "Reply with {\"ok\":true} only." }]
+                }],
+                "generationConfig": {
+                    "temperature": 0.0,
+                    "responseMimeType": "application/json",
+                    "maxOutputTokens": 512
+                }
+            }),
+        ),
+        AiProviderKind::OpenAiCompatible => (
+            format!("{endpoint}/chat/completions"),
+            ("Authorization", format!("Bearer {key}")),
+            json!({
+                "model": model,
+                "temperature": 0.0,
+                "max_tokens": 16,
+                "messages": [{
+                    "role": "user",
+                    "content": "Reply with OK only."
+                }]
+            }),
+        ),
+    };
+
+    let started = std::time::Instant::now();
+    let resp_res = client
+        .post(&url)
+        .header(auth_header.0, auth_header.1.as_str())
+        .json(&body)
+        .send()
+        .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match resp_res {
+        Ok(resp) => {
+            let status = resp.status();
+            let code = status.as_u16();
+            if status.is_success() {
+                AiConnectionTestReport {
+                    ok: true,
+                    provider: config.provider,
+                    model: model.clone(),
+                    endpoint,
+                    status_code: Some(code),
+                    latency_ms,
+                    summary_ko: format!("연결 성공 (HTTP {code}, {latency_ms} ms)"),
+                    detail_ko: format!(
+                        "{} 모델('{model}') 응답이 정상적으로 확인되었습니다.",
+                        config.provider.label_ko()
+                    ),
+                }
+            } else {
+                let raw_body = resp.text().await.unwrap_or_default();
+                let safe_body = scrub_secret(&raw_body, key);
+                let (summary_ko, detail_ko) =
+                    classify_connection_http_error(code, config.provider, &model, &safe_body);
+                AiConnectionTestReport {
+                    ok: false,
+                    provider: config.provider,
+                    model,
+                    endpoint,
+                    status_code: Some(code),
+                    latency_ms,
+                    summary_ko,
+                    detail_ko,
+                }
+            }
+        }
+        Err(err) => {
+            let safe_err = scrub_secret(&err.to_string(), key);
+            let (summary_ko, detail_ko) = if err.is_timeout() {
+                (
+                    format!("연결 시간 초과 ({CONNECTION_TEST_TIMEOUT_SECS}초)"),
+                    format!(
+                        "지정한 엔드포인트에서 {CONNECTION_TEST_TIMEOUT_SECS}초 안에 응답이 없었습니다. 네트워크 상태를 확인하세요.\n오류: {safe_err}"
+                    ),
+                )
+            } else {
+                (
+                    "네트워크 연결 실패".to_string(),
+                    format!("외부 AI 서버에 접속할 수 없습니다. 인터넷 연결과 방화벽/프록시 설정을 확인하세요.\n오류: {safe_err}"),
+                )
+            };
+            AiConnectionTestReport {
+                ok: false,
+                provider: config.provider,
+                model,
+                endpoint,
+                status_code: None,
+                latency_ms,
+                summary_ko,
+                detail_ko,
+            }
+        }
+    }
+}
+
 /// Unified dual-mode extraction orchestrator with automatic fallback to Local OCR/Vision.
 pub async fn extract_business_card(
     raw_image: &DynamicImage,
@@ -1055,5 +1305,59 @@ mod tests {
         );
         let o = build_openai_request_body("gpt-4o-mini", "ABCD");
         assert_eq!(o["model"], "gpt-4o-mini");
+    }
+
+    #[test]
+    fn classifies_connection_http_errors_with_clear_korean_guidance() {
+        let (s402, d402) = classify_connection_http_error(
+            402,
+            AiProviderKind::Gemini,
+            "gemini-helium",
+            "Your prepayment credits are depleted.",
+        );
+        assert!(s402.contains("402"));
+        assert!(d402.contains("aistudio.google.com/billing"));
+        assert!(d402.contains("크레딧"));
+
+        let (s401, _) =
+            classify_connection_http_error(401, AiProviderKind::OpenAiCompatible, "gpt-4o", "bad");
+        assert!(s401.contains("401"));
+        assert!(s401.contains("인증"));
+
+        let (s403, _) =
+            classify_connection_http_error(403, AiProviderKind::Gemini, "gemini-helium", "denied");
+        assert!(s403.contains("403"));
+        assert!(s403.contains("인증"));
+
+        let (s404, d404) =
+            classify_connection_http_error(404, AiProviderKind::Gemini, "missing-model", "nope");
+        assert!(s404.contains("404"));
+        assert!(d404.contains("missing-model"));
+
+        let (s429, _) =
+            classify_connection_http_error(429, AiProviderKind::Gemini, "gemini-helium", "quota");
+        assert!(s429.contains("429"));
+        assert!(s429.contains("한도"));
+
+        let (s500, _) =
+            classify_connection_http_error(503, AiProviderKind::Gemini, "gemini-helium", "down");
+        assert!(s500.contains("503"));
+    }
+
+    #[tokio::test]
+    async fn test_ai_connection_validates_missing_key_and_bad_endpoint() {
+        let cfg = AiProviderConfig::default();
+        let r_missing = test_ai_connection(&cfg, Some("   ")).await;
+        assert!(!r_missing.ok);
+        assert!(r_missing.summary_ko.contains("API 키"));
+
+        let bad_cfg = AiProviderConfig {
+            endpoint: "ftp://invalid.local".to_string(),
+            ..Default::default()
+        };
+        let r_bad_url = test_ai_connection(&bad_cfg, Some("dummy-key")).await;
+        assert!(!r_bad_url.ok);
+        assert!(r_bad_url.summary_ko.contains("URL"));
+        assert!(!r_bad_url.detail_ko.contains("dummy-key"));
     }
 }

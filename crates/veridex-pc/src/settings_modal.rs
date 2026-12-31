@@ -2,7 +2,7 @@
 
 use egui::{Color32, CornerRadius, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
-use veridex_vision::{AiProviderConfig, AiProviderKind, ExtractionMode};
+use veridex_vision::{AiConnectionTestReport, AiProviderConfig, AiProviderKind, ExtractionMode};
 
 use crate::fonts::bold_family;
 use crate::theme::{Palette, ThemeMode};
@@ -61,6 +61,8 @@ pub struct SettingsModalState {
     pub ai_config: AiProviderConfig,
     pub api_key_input: String,
     pub api_key_saved: bool,
+    pub testing_ai_connection: bool,
+    pub ai_test_report: Option<AiConnectionTestReport>,
     pub auto_extract_on_import: bool,
     pub batch_precision_mode: bool,
     pub sync_settings: SyncSettings,
@@ -74,6 +76,10 @@ pub enum SettingsAction {
     SaveAiConfig(AiProviderConfig, bool, bool),
     SaveApiKey(String),
     DeleteApiKey,
+    TestAiConnection {
+        config: AiProviderConfig,
+        api_key_override: Option<String>,
+    },
     SaveSyncSettings(SyncSettings),
     ConnectGoogleDrive {
         client_id: String,
@@ -103,6 +109,8 @@ impl SettingsModalState {
             ai_config,
             api_key_input: String::new(),
             api_key_saved,
+            testing_ai_connection: false,
+            ai_test_report: None,
             auto_extract_on_import,
             batch_precision_mode,
             sync_settings,
@@ -224,6 +232,7 @@ impl SettingsModalState {
                                         self.ai_config.model = kind.default_model().to_string();
                                         self.ai_config.endpoint =
                                             kind.default_endpoint().to_string();
+                                        self.ai_test_report = None;
                                     }
                                 }
                             });
@@ -296,6 +305,7 @@ impl SettingsModalState {
                         {
                             action = SettingsAction::DeleteApiKey;
                             self.api_key_saved = false;
+                            self.ai_test_report = None;
                         }
                     });
                     ui.label(
@@ -311,6 +321,83 @@ impl SettingsModalState {
                             p.text_muted
                         }),
                     );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let btn_label = if self.testing_ai_connection {
+                            "외부 AI 연결 확인 중..."
+                        } else {
+                            "외부 AI 연결 확인"
+                        };
+                        let test_btn = ui
+                            .add_enabled(
+                                !self.testing_ai_connection,
+                                egui::Button::new(
+                                    RichText::new(btn_label).family(bold_family()).size(12.0),
+                                ),
+                            )
+                            .on_hover_text(
+                                "입력란의 키(비어 있으면 저장된 키)로 단일 테스트 요청을 보내 인증·모델·결제 상태를 확인합니다",
+                            );
+                        if test_btn.clicked() {
+                            let trimmed = self.api_key_input.trim();
+                            let api_key_override = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                            self.testing_ai_connection = true;
+                            self.ai_test_report = None;
+                            action = SettingsAction::TestAiConnection {
+                                config: self.ai_config.clone(),
+                                api_key_override,
+                            };
+                        }
+                        if self.testing_ai_connection {
+                            ui.spinner();
+                        } else {
+                            ui.label(
+                                RichText::new(
+                                    "입력한 키 우선 사용 · 최대 15초 · 재시도 없음",
+                                )
+                                .size(10.5)
+                                .color(p.text_muted),
+                            );
+                        }
+                    });
+                    if let Some(ref report) = self.ai_test_report {
+                        ui.add_space(6.0);
+                        let accent = if report.ok { p.success } else { p.danger };
+                        let icon = if report.ok { "✓" } else { "✕" };
+                        egui::Frame::new()
+                            .fill(p.surface_bg)
+                            .stroke(Stroke::new(1.2_f32, accent))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!("{icon} {}", report.summary_ko))
+                                        .family(bold_family())
+                                        .size(12.0)
+                                        .color(accent),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(&report.detail_ko)
+                                        .size(11.0)
+                                        .color(p.text_secondary),
+                                );
+                                ui.add_space(2.0);
+                                let meta = if report.latency_ms > 0 {
+                                    format!(
+                                        "모델: {}  ·  엔드포인트: {}  ·  {} ms",
+                                        report.model, report.endpoint, report.latency_ms
+                                    )
+                                } else {
+                                    format!(
+                                        "모델: {}  ·  엔드포인트: {}",
+                                        report.model, report.endpoint
+                                    )
+                                };
+                                ui.label(RichText::new(meta).size(10.0).color(p.text_muted));
+                            });
+                    }
                 }
             });
 

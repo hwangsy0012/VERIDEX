@@ -3,6 +3,19 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.2.5] - 2027-01-01
+### 버그 수정 및 개선
+- **우측 상단 닫기(`×`) 버튼 종료 지연 원인 해결** (`veridex-pc/src/async_bus.rs`, `app.rs`)
+  - **원인**: `eframe 0.31.1`(`glow_integration::save_and_destroy`)은 OS 창이 화면에 남아 있는 상태에서 앱을 드롭하며, 기존 `AsyncBus`가 `tokio::runtime::Runtime`을 직접 소유해 드롭 시 `shutdown_timeout(Duration::MAX)`로 모든 `spawn_blocking` 스레드와 진행 중인 OCR/HTTP(최대 90초)/OAuth 대기(180초) 작업 종료를 무한 대기하여 창이 늦게 닫히는 현상 발생
+  - **수정**: `AsyncBus::shutdown_fast()`를 추가해 워커 채널에 `Shutdown`을 보낸 뒤 `Runtime::shutdown_background()`로 비차단 종료(`< 1 ms`)하고, `close_requested()` 및 `eframe::App::on_exit()`에서 즉시 호출(`self.textures.clear()` 포함)하도록 개선(로컬 SQLite DB는 정상 드롭으로 안전하게 플러시 유지)
+  - 활성 블로킹 작업 중에도 `shutdown_fast()`가 200ms 이내에 즉시 반환됨을 검증하는 단위 테스트 추가
+- **외부 AI 연결 확인 버튼 및 진단 카드 추가** (`veridex-vision/src/ai_ocr.rs`, `lib.rs`, `veridex-pc/src/async_bus.rs`, `settings_modal.rs`, `app.rs`)
+  - `test_ai_connection()` / `AiConnectionTestReport` 추가: 15초 타임아웃·재시도 없음·API 키 노출 방지 스크러빙(`***`)이 적용된 경량 단일 테스트 요청으로 외부 AI 연결·인증·모델·결제 상태를 즉시 점검
+  - **HTTP 상태별 한국어 진단 안내**: `402`(결제·크레딧 소진 및 `aistudio.google.com/billing` 안내), `401/403`(인증 실패), `404`(모델/엔드포인트 오류), `429`(호출 한도 초과), `5xx`(서버 오류), URL 형식 오류, API 키 미등록, 타임아웃 구분
+  - **설정 → 추출 / AI** 탭에 **`[외부 AI 연결 확인]`** 버튼(입력란에 미저장 키가 있으면 우선 사용, 없으면 OS 보안 키체인 키 사용), 진행 스피너, 결과 진단 카드(`✓`/`✕`, 응답 시간 ms, 모델·엔드포인트) 추가
+  - HTTP 오류 분류 및 빈 키/잘못된 URL 검증 단위 테스트 추가
+- `releases/v1.2.5/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.2.4] - 2027-01-01
 ### 추가 및 개선
 - **좌측 명함 목록 우클릭 컨텍스트 메뉴 추가** (`veridex-pc/src/app.rs`)
