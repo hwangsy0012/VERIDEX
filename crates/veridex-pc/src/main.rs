@@ -10,7 +10,6 @@ mod fonts;
 mod form_modal;
 mod memo_panel;
 mod onboarding;
-mod samples;
 mod settings_modal;
 mod state;
 mod textures;

@@ -23,7 +23,7 @@ pub use assets::{
     ExtractedVisualAssets, SampleArtwork,
 };
 pub use background::extract_background_texture;
-pub use io::{load_image_bytes, load_image_file};
+pub use io::{load_document_pages, load_image_bytes, load_image_file, load_pdf_bytes};
 pub use local_ocr::{extract_local, run_local_ocr};
 pub use ocr::{
     AiProviderConfig, AiProviderKind, AiUsageStats, ExtractionMode, ExtractionResult, OcrLine,

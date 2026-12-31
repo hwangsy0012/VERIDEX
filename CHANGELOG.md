@@ -3,6 +3,29 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.2.2] - 2027-01-01
+### 추가 및 개선
+- **네이티브 PDF 스캔 파일 지원 (`Windows.Data.Pdf`)** (`veridex-vision/src/io.rs`, `batch_modal.rs`, `form_modal.rs`, `app.rs`)
+  - 평판 스캐너가 출력한 단일·다중 페이지 **`.pdf` 파일**을 별도 변환 없이 Windows WinRT `Windows.Data.Pdf`로 고해상도(긴 변 기준 ~2,600px) 렌더링하여 불러오기·일괄 분할·드래그 앤 드롭·AI 시트 분할에 통합 지원
+  - 합성 PDF 렌더링 단위 테스트 추가(`winrt_renders_synthetic_single_page_pdf`)
+- **실무 명함 정보 항목 대폭 확대 (Schema v1 하위 호환 유지)** (`veridex-core`, `veridex-sync`, `veridex-vision`, `veridex-pc`)
+  - `ContactProfile`에 `name_hanja`(한자 성명), `credentials`(학위·자격·면허), `secondary_affiliations`(겸임 소속·겸직), `direct_phones`(직통·내선전화), `postal_code`(우편번호), `sns_links`(SNS·유튜브·QR), `business_areas`(주요 업무·사업분야·진료과목), `career_history`(주요 경력·약력), `certifications`(인증·지정 마크), `slogan`(기관 슬로건·표어) 필드 추가 (`#[serde(default)]`로 기존 `card.json` 완벽 호환)
+  - `ForeignProfile`에도 학위·자격, 겸임 소속, 직통전화, 우편번호, SNS, 주요 업무, 주요 경력, 슬로건 추가
+  - SQLite **FTS5 검색 인덱스**, **한글 초성 검색**, **전화번호 숫자 정규화 검색**, **중복 감지/비파괴 병합**, **CSV(UTF-8 BOM)**, **vCard 3.0(`.vcf`)** 내보내기 전체 연동
+  - **AI 비전(Gemini Helium) 및 로컬 파서** 확장: 전 항목 자동 추출 프롬프트·JSON 매핑·로컬 정규식/토큰 보강 및 시트 `maxOutputTokens` `49152` 상향
+  - AI `extra_fields` 응답에 객체(`{"label","value"}`)와 문자열이 혼재되어 반환되어도 안전하게 파싱하는 `#[serde(untagged)] enum` 유연 파서 적용
+- **원본 명함 이미지 대형화 및 가독성 대폭 개선** (`app.rs`, `batch_modal.rs`, `viewer_modal.rs`)
+  - 등록/편집 모달을 **좌·우 2분할 레이아웃**(좌측 대형 원본 앞/뒷면 미리보기 + 맞춤/확대 슬라이더 + 큰 뷰어 버튼, 우측 스크롤 입력 폼)으로 개편하고 기존 카드 편집 시 저장된 원본 이미지를 자동 로드
+  - 상세 화면 `[원본 명함 비교]` 및 하단 `저장된 명함 원본 이미지` 크기를 대폭 확대하고 클릭 시 앞/뒷면 해당 면으로 확대 뷰어 즉시 오픈
+  - 일괄 등록 검수 화면의 앞/뒷면 원본 미리보기를 우측 패널 전체 폭으로 확대하고 `[큰 창으로 확대 보기]` 지원
+  - 원본 확대/회전 뷰어를 **`창에 맞춤` 기본값**, `100% / 150% / 200% / 300%` 프리셋, `Ctrl + 마우스 휠` 확대로 고도화
+- **리사이징 비정상 동작 근본 수정** (`app.rs`, `viewer_modal.rs`, `batch_modal.rs`, `crop_editor.rs`, `settings_modal.rs`, `theme.rs`)
+  - 크기 조정 가능한 모든 모달 창에서 `.anchor(CENTER_CENTER)`를 제거하고 `responsive_window_rect` 기반 초기 중앙 배치 + 고정 `.id(...)` + `.min_size(...)` + `.constrain_to(...)` 적용
+  - 고정 `ScrollArea::max_height(430/580)` 및 고정 입력창 폭(`desired_width`)을 동적 레이아웃으로 전환하고 하단 저장/취소 푸터를 고정 배치
+- **예시(샘플) 명함 입력 기능 완전 삭제** (`samples.rs` 삭제, `app.rs`, `main.rs`, `onboarding.rs`)
+  - 상단 `[샘플 명함 추가]` 버튼, 온보딩 체크박스 및 안내 문구 제거
+- `releases/v1.2.2/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.2.1] - 2026-12-31
 ### 추가 및 개선
 - **Google Gemini Helium 기본 온라인 AI 모드 적용** (`veridex-vision/src/ocr.rs`, `ai_ocr.rs`)

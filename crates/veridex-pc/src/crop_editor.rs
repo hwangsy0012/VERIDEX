@@ -162,11 +162,16 @@ impl CropInspectorState {
         let mut keep_open = true;
         let mut action = CropInspectorAction::None;
 
+        let (default_pos, default_size) = crate::theme::responsive_window_rect(ctx, 1140.0, 760.0);
         egui::Window::new(format!("그래픽·영역 정밀 보정 — {}", self.card_title))
+            .id(egui::Id::new("veridex_crop_inspector_modal"))
             .collapsible(false)
             .resizable(true)
-            .default_size([980.0, 620.0])
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .movable(true)
+            .default_pos(default_pos)
+            .default_size(default_size)
+            .min_size([720.0, 500.0])
+            .constrain_to(ctx.screen_rect())
             .open(&mut keep_open)
             .show(ctx, |ui| {
                 // Toolbar
@@ -245,10 +250,11 @@ impl CropInspectorState {
                         Some(h) => h,
                         None => textures.put_image(ctx, "crop::orig", &self.original),
                     };
-                    let max_w = cols[0].available_width().clamp(280.0, 560.0);
+                    let max_w = cols[0].available_width().clamp(280.0, 820.0);
                     let aspect =
                         self.original.height() as f32 / self.original.width().max(1) as f32;
-                    let size = Vec2::new(max_w, (max_w * aspect).min(420.0));
+                    let max_h = (cols[0].available_height() - 16.0).clamp(240.0, 640.0);
+                    let size = Vec2::new(max_w, (max_w * aspect).min(max_h));
                     let (rect, resp) = cols[0].allocate_exact_size(size, Sense::click_and_drag());
                     cols[0].painter().image(
                         orig_tex.id(),

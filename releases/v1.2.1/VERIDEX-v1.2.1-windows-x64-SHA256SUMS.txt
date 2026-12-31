@@ -1,2 +1,0 @@
-﻿dd79b29cfe32db4f17d07adca14ade83b6dddf32c192c37e4744d4f64b5e695e  VERIDEX-v1.2.1-windows-x64-setup.exe
-0454e75916e9fb74e2c66a99d69446dc3946ba76930038bee245bec7403bb644  VERIDEX-v1.2.1-windows-x64-portable.zip

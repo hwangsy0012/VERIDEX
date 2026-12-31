@@ -27,12 +27,11 @@ use crate::form_modal::{
 };
 use crate::memo_panel::{MemoAction, MemoPanelState};
 use crate::onboarding::{OnboardingAction, OnboardingState};
-use crate::samples::build_sample_cards;
 use crate::settings_modal::{SettingsAction, SettingsModalState, SyncMode, SyncSettings};
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
 use crate::textures::{card_asset_key, encode_png, TextureCache};
-use crate::theme::{apply_executive_theme, Palette, ThemeMode};
-use crate::viewer_modal::{OriginalViewerState, ViewerAction};
+use crate::theme::{apply_executive_theme, responsive_window_rect, Palette, ThemeMode};
+use crate::viewer_modal::{CardSide, OriginalViewerState, ViewerAction};
 
 pub fn resolve_data_dir() -> (PathBuf, bool) {
     let custom_env = std::env::var("VERIDEX_DATA_DIR").ok();
@@ -300,36 +299,44 @@ impl VeridexApp {
         }
     }
 
-    fn load_sample_cards(&mut self) {
-        let samples = build_sample_cards();
-        let mut added = 0usize;
-        for sample in samples {
-            let id = sample.card.id.clone();
-            if let Some(bytes) = sample.original_png.as_deref() {
-                let _ = self.repo.save_asset(&id, "original.png", bytes);
-            }
-            if let Some(bytes) = sample.original_back_png.as_deref() {
-                let _ = self.repo.save_asset(&id, "original_back.png", bytes);
-            }
-            if let Some(bytes) = sample.logo_png.as_deref() {
-                let _ = self.repo.save_asset(&id, "logo.png", bytes);
-            }
-            if let Some(bytes) = sample.portrait_png.as_deref() {
-                let _ = self.repo.save_asset(&id, "portrait.png", bytes);
-            }
-            if let Some(bytes) = sample.background_png.as_deref() {
-                let _ = self.repo.save_asset(&id, "background.png", bytes);
-            }
-            if self.repo.upsert_card(&sample.card, true).is_ok() {
-                self.textures.invalidate_card(&id);
-                added += 1;
-            }
+    fn open_edit_form(&mut self, card: &BusinessCard) {
+        let mut draft = CardFormDraft::from_card(card);
+        if let Some(f) = card.assets.original_front.as_deref() {
+            draft.front_image = self
+                .repo
+                .asset_path(&card.id, f)
+                .and_then(|p| veridex_vision::load_image_file(&p).ok());
         }
-        self.reload_cards();
-        self.toasts.push(
-            ToastKind::Success,
-            format!("샘플 명함 {added}건(로고·배경·사진 포함)을 추가했습니다."),
-        );
+        if let Some(f) = card.assets.original_back.as_deref() {
+            draft.back_image = self
+                .repo
+                .asset_path(&card.id, f)
+                .and_then(|p| veridex_vision::load_image_file(&p).ok());
+        }
+        if let Some(f) = card.assets.logo.as_deref() {
+            draft.extracted_logo = self
+                .repo
+                .asset_path(&card.id, f)
+                .and_then(|p| veridex_vision::load_image_file(&p).ok());
+        }
+        if let Some(f) = card.assets.portrait.as_deref() {
+            draft.extracted_portrait = self
+                .repo
+                .asset_path(&card.id, f)
+                .and_then(|p| veridex_vision::load_image_file(&p).ok());
+        }
+        draft.preview_side = if draft.front_image.is_some() {
+            CardSide::Front
+        } else {
+            CardSide::Back
+        };
+        draft.preview_fit = true;
+        draft.preview_zoom = 1.0;
+        self.textures.remove("draft::front");
+        self.textures.remove("draft::back");
+        self.textures.remove("draft::logo");
+        self.textures.remove("draft::portrait");
+        self.form_draft = Some(draft);
     }
 
     fn open_crop_inspector(&mut self, card: &BusinessCard) {
@@ -493,43 +500,51 @@ impl VeridexApp {
             c
         };
 
-        if let Some(ref front) = draft.front_image {
-            if let Some(bytes) = encode_png(front) {
-                if self
-                    .repo
-                    .save_asset(&card.id, "original.png", &bytes)
-                    .is_ok()
-                {
-                    card.assets.original_front = Some("original.png".into());
+        if draft.front_image_dirty || is_new {
+            if let Some(ref front) = draft.front_image {
+                if let Some(bytes) = encode_png(front) {
+                    if self
+                        .repo
+                        .save_asset(&card.id, "original.png", &bytes)
+                        .is_ok()
+                    {
+                        card.assets.original_front = Some("original.png".into());
+                    }
                 }
             }
         }
-        if let Some(ref back) = draft.back_image {
-            if let Some(bytes) = encode_png(back) {
-                if self
-                    .repo
-                    .save_asset(&card.id, "original_back.png", &bytes)
-                    .is_ok()
-                {
-                    card.assets.original_back = Some("original_back.png".into());
+        if draft.back_image_dirty || is_new {
+            if let Some(ref back) = draft.back_image {
+                if let Some(bytes) = encode_png(back) {
+                    if self
+                        .repo
+                        .save_asset(&card.id, "original_back.png", &bytes)
+                        .is_ok()
+                    {
+                        card.assets.original_back = Some("original_back.png".into());
+                    }
                 }
             }
         }
-        if let Some(ref logo) = draft.extracted_logo {
-            if let Some(bytes) = encode_png(logo) {
-                if self.repo.save_asset(&card.id, "logo.png", &bytes).is_ok() {
-                    card.assets.logo = Some("logo.png".into());
+        if draft.logo_dirty || is_new {
+            if let Some(ref logo) = draft.extracted_logo {
+                if let Some(bytes) = encode_png(logo) {
+                    if self.repo.save_asset(&card.id, "logo.png", &bytes).is_ok() {
+                        card.assets.logo = Some("logo.png".into());
+                    }
                 }
             }
         }
-        if let Some(ref portrait) = draft.extracted_portrait {
-            if let Some(bytes) = encode_png(portrait) {
-                if self
-                    .repo
-                    .save_asset(&card.id, "portrait.png", &bytes)
-                    .is_ok()
-                {
-                    card.assets.portrait = Some("portrait.png".into());
+        if draft.portrait_dirty || is_new {
+            if let Some(ref portrait) = draft.extracted_portrait {
+                if let Some(bytes) = encode_png(portrait) {
+                    if self
+                        .repo
+                        .save_asset(&card.id, "portrait.png", &bytes)
+                        .is_ok()
+                    {
+                        card.assets.portrait = Some("portrait.png".into());
+                    }
                 }
             }
         }
@@ -612,47 +627,13 @@ impl VeridexApp {
                     self.extracting = false;
                     let mut draft = self.form_draft.take().unwrap_or_else(CardFormDraft::blank);
                     draft.front_image = Some(res.rectified_image);
-                    if !res.profile.name.is_empty() {
-                        draft.name = res.profile.name;
-                    }
-                    if !res.profile.name_sub.is_empty() {
-                        draft.name_sub = res.profile.name_sub;
-                    }
-                    if !res.profile.company.is_empty() {
-                        draft.company = res.profile.company;
-                    }
-                    if !res.profile.company_sub.is_empty() {
-                        draft.company_sub = res.profile.company_sub;
-                    }
-                    if !res.profile.department.is_empty() {
-                        draft.department = res.profile.department;
-                    }
-                    if !res.profile.title.is_empty() {
-                        draft.title = res.profile.title;
-                    }
-                    if !res.profile.mobiles.is_empty() {
-                        draft.mobiles = res.profile.mobiles;
-                    }
-                    if !res.profile.phones.is_empty() {
-                        draft.phones = res.profile.phones;
-                    }
-                    if !res.profile.faxes.is_empty() {
-                        draft.faxes = res.profile.faxes;
-                    }
-                    if !res.profile.emails.is_empty() {
-                        draft.emails = res.profile.emails;
-                    }
-                    if !res.profile.addresses.is_empty() {
-                        draft.addresses = res.profile.addresses;
-                    }
-                    if !res.profile.websites.is_empty() {
-                        draft.websites = res.profile.websites;
-                    }
-                    if !res.profile.raw_ocr_text.is_empty() {
-                        draft.raw_ocr_text = res.profile.raw_ocr_text;
-                    }
+                    draft.front_image_dirty = true;
+                    draft.preview_side = CardSide::Front;
+                    draft.apply_extracted_profile(res.profile);
                     draft.visual_theme = res.visual_theme;
+                    draft.logo_dirty = res.logo.is_some();
                     draft.extracted_logo = res.logo;
+                    draft.portrait_dirty = res.portrait.is_some();
                     draft.extracted_portrait = res.portrait;
                     draft.extracted_background = Some(res.background);
                     draft.logo_bbox = res.logo_bbox.map(|r| r.to_bbox());
@@ -678,6 +659,8 @@ impl VeridexApp {
                     self.extracting_back = false;
                     if let Some(mut draft) = self.form_draft.take() {
                         draft.back_image = Some(res.rectified_image);
+                        draft.back_image_dirty = true;
+                        draft.preview_side = CardSide::Back;
                         draft.foreign =
                             veridex_core::ForeignProfile::from_contact_profile(&res.profile);
                         if draft.name_sub.trim().is_empty() && !draft.foreign.name.is_empty() {
@@ -869,24 +852,44 @@ impl VeridexApp {
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "scan.png".into());
-            let img = file
+            let pages_opt = file
                 .path
                 .as_ref()
-                .and_then(|path| veridex_vision::load_image_file(path).ok())
+                .and_then(|path| veridex_vision::load_document_pages(path).ok())
                 .or_else(|| {
                     file.bytes
                         .as_ref()
-                        .and_then(|b| veridex_vision::load_image_bytes(b).ok())
+                        .and_then(|b| veridex_vision::load_image_bytes(b).ok().map(|i| vec![i]))
                 });
-            if let Some(image) = img {
-                self.import_single_or_sheet_image(
-                    &label,
-                    image,
-                    "드롭된 명함 이미지를 불러왔습니다.",
-                );
+            if let Some(pages) = pages_opt {
+                if pages.len() > 1 {
+                    let jid = self.next_batch_job_id;
+                    self.next_batch_job_id += 1;
+                    let mut modal = BatchModalState::new(jid);
+                    let mut added = 0usize;
+                    for (pi, img) in pages.into_iter().enumerate() {
+                        added += modal.add_sheet_image(&format!("{label} (p{})", pi + 1), img);
+                    }
+                    if let Some((idx, first_img)) = modal.next_pending_dispatch() {
+                        self.dispatch_batch_item(jid, idx, first_img);
+                    }
+                    self.batch_modal = Some(modal);
+                    self.toasts.push(
+                        ToastKind::Success,
+                        format!("PDF에서 명함 {added}건을 대기열에 추가했습니다."),
+                    );
+                } else if let Some(image) = pages.into_iter().next() {
+                    self.import_single_or_sheet_image(
+                        &label,
+                        image,
+                        "드롭된 명함 파일(이미지/PDF)을 불러왔습니다.",
+                    );
+                }
             } else {
-                self.toasts
-                    .push(ToastKind::Warning, "지원하지 않는 이미지 파일 형식입니다.");
+                self.toasts.push(
+                    ToastKind::Warning,
+                    "지원하지 않는 파일 형식입니다. (PNG/JPG/WEBP/BMP/TIFF/PDF)",
+                );
             }
         }
 
@@ -946,9 +949,9 @@ impl VeridexApp {
             && self.settings_modal.is_none()
             && self.batch_modal.is_none();
         if ctrl_e && !wants_kb && no_modal_open {
-            if let Some(ref sel_id) = self.selected_card_id {
-                if let Some(card) = self.cards.iter().find(|c| &c.id == sel_id) {
-                    self.form_draft = Some(CardFormDraft::from_card(card));
+            if let Some(ref sel_id) = self.selected_card_id.clone() {
+                if let Some(card) = self.cards.iter().find(|c| &c.id == sel_id).cloned() {
+                    self.open_edit_form(&card);
                 }
             }
         }
@@ -1029,6 +1032,8 @@ impl VeridexApp {
         self.textures.remove("draft::front");
         let mut draft = self.form_draft.take().unwrap_or_else(CardFormDraft::blank);
         draft.front_image = Some(img.clone());
+        draft.front_image_dirty = true;
+        draft.preview_side = CardSide::Front;
         self.form_draft = Some(draft);
         self.toasts.push(ToastKind::Success, notice);
         if self.auto_extract_on_import {
@@ -1062,7 +1067,7 @@ impl VeridexApp {
         }
     }
 
-    fn open_original_viewer(&mut self, card: &BusinessCard) {
+    fn open_original_viewer_side(&mut self, card: &BusinessCard, preferred_side: CardSide) {
         let front = card
             .assets
             .original_front
@@ -1082,11 +1087,12 @@ impl VeridexApp {
         }
         self.textures.remove("viewer::front");
         self.textures.remove("viewer::back");
-        self.viewer = Some(OriginalViewerState::open(
+        self.viewer = Some(OriginalViewerState::open_side(
             card.id.clone(),
             card.profile.display_name().to_string(),
             front,
             back,
+            preferred_side,
         ));
     }
 
@@ -1166,6 +1172,23 @@ impl VeridexApp {
                     ToastKind::Success,
                     format!("검토 완료 명함 {count}건을 일괄 저장했습니다."),
                 );
+                self.batch_modal = Some(modal);
+            }
+            BatchAction::PreviewImage {
+                title,
+                front,
+                back,
+                side,
+            } => {
+                self.textures.remove("viewer::front");
+                self.textures.remove("viewer::back");
+                self.viewer = Some(OriginalViewerState::open_side(
+                    String::new(),
+                    title,
+                    front.map(|b| *b),
+                    back.map(|b| *b),
+                    side,
+                ));
                 self.batch_modal = Some(modal);
             }
         }
@@ -1339,14 +1362,6 @@ impl VeridexApp {
                             });
                         if let SyncStatus::Error(ref err) = self.sync_status {
                             status_frame.response.on_hover_text(err);
-                        }
-
-                        if ui
-                            .button("샘플 명함 추가")
-                            .on_hover_text("미리보기용 샘플 명함 3건을 추가합니다")
-                            .clicked()
-                        {
-                            self.load_sample_cards();
                         }
                     });
                 });
@@ -1542,7 +1557,7 @@ impl VeridexApp {
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(if self.cards.is_empty() {
-                                "[+ 새 명함 등록] 또는\n[샘플 명함 추가]로 시작해 보세요."
+                                "[+ 새 명함 등록] 또는\n[일괄 등록]으로 시작해 보세요."
                             } else {
                                 "다른 키워드 또는 초성으로 검색해 보세요."
                             })
@@ -1751,49 +1766,125 @@ impl VeridexApp {
                                 .fill(p.surface_bg)
                                 .stroke(Stroke::new(1.5_f32, p.accent_gold))
                                 .corner_radius(CornerRadius::same(14))
-                                .inner_margin(Margin::same(12))
+                                .inner_margin(Margin::same(14))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
+                                    let avail_w = ui.available_width();
                                     if let (Some(ftex), Some(btex)) =
                                         (orig_tex.as_ref(), orig_back_tex.as_ref())
                                     {
-                                        ui.columns(2, |cols| {
-                                            cols[0].vertical_centered(|ui| {
+                                        if avail_w >= 860.0 {
+                                            let img_w = ((avail_w - 24.0) * 0.5).min(640.0);
+                                            ui.columns(2, |cols| {
+                                                cols[0].vertical_centered(|ui| {
+                                                    ui.label(
+                                                        RichText::new("앞면 원본 (클릭 시 확대)")
+                                                            .family(bold_family())
+                                                            .size(11.5)
+                                                            .color(p.text_muted),
+                                                    );
+                                                    let resp = ui.add(
+                                                        egui::Image::new(ftex)
+                                                            .max_size(Vec2::new(img_w, 420.0))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .sense(egui::Sense::click()),
+                                                    );
+                                                    if resp.clicked() {
+                                                        self.open_original_viewer_side(
+                                                            &card,
+                                                            CardSide::Front,
+                                                        );
+                                                    }
+                                                });
+                                                cols[1].vertical_centered(|ui| {
+                                                    ui.label(
+                                                        RichText::new("뒷면 원본 (클릭 시 확대)")
+                                                            .family(bold_family())
+                                                            .size(11.5)
+                                                            .color(p.text_muted),
+                                                    );
+                                                    let resp = ui.add(
+                                                        egui::Image::new(btex)
+                                                            .max_size(Vec2::new(img_w, 420.0))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .sense(egui::Sense::click()),
+                                                    );
+                                                    if resp.clicked() {
+                                                        self.open_original_viewer_side(
+                                                            &card,
+                                                            CardSide::Back,
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        } else {
+                                            let img_w = (avail_w - 16.0).min(760.0);
+                                            ui.vertical_centered(|ui| {
                                                 ui.label(
-                                                    RichText::new("앞면 원본")
+                                                    RichText::new("앞면 원본 (클릭 시 확대)")
                                                         .family(bold_family())
-                                                        .size(11.0)
+                                                        .size(11.5)
                                                         .color(p.text_muted),
                                                 );
-                                                ui.add(
-                                                    egui::Image::new(ftex)
-                                                        .max_size(Vec2::new(420.0, 230.0))
-                                                        .corner_radius(CornerRadius::same(8)),
-                                                );
-                                            });
-                                            cols[1].vertical_centered(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Image::new(ftex)
+                                                            .max_size(Vec2::new(img_w, 440.0))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .sense(egui::Sense::click()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.open_original_viewer_side(
+                                                        &card,
+                                                        CardSide::Front,
+                                                    );
+                                                }
+                                                ui.add_space(10.0);
                                                 ui.label(
-                                                    RichText::new("뒷면 원본")
+                                                    RichText::new("뒷면 원본 (클릭 시 확대)")
                                                         .family(bold_family())
-                                                        .size(11.0)
+                                                        .size(11.5)
                                                         .color(p.text_muted),
                                                 );
-                                                ui.add(
-                                                    egui::Image::new(btex)
-                                                        .max_size(Vec2::new(420.0, 230.0))
-                                                        .corner_radius(CornerRadius::same(8)),
-                                                );
+                                                if ui
+                                                    .add(
+                                                        egui::Image::new(btex)
+                                                            .max_size(Vec2::new(img_w, 440.0))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .sense(egui::Sense::click()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.open_original_viewer_side(
+                                                        &card,
+                                                        CardSide::Back,
+                                                    );
+                                                }
                                             });
-                                        });
+                                        }
                                     } else if let Some(tex) =
                                         orig_tex.as_ref().or(orig_back_tex.as_ref())
                                     {
+                                        let side = if orig_tex.is_some() {
+                                            CardSide::Front
+                                        } else {
+                                            CardSide::Back
+                                        };
+                                        let img_w = (avail_w - 16.0).clamp(320.0, 920.0);
                                         ui.vertical_centered(|ui| {
-                                            ui.add(
+                                            let resp = ui.add(
                                                 egui::Image::new(tex)
-                                                    .max_size(Vec2::new(680.0, 260.0))
-                                                    .corner_radius(CornerRadius::same(8)),
+                                                    .max_size(Vec2::new(img_w, 540.0))
+                                                    .corner_radius(CornerRadius::same(8))
+                                                    .sense(egui::Sense::click()),
                                             );
+                                            if resp
+                                                .on_hover_text("클릭하면 큰 창으로 확대합니다")
+                                                .clicked()
+                                            {
+                                                self.open_original_viewer_side(&card, side);
+                                            }
                                         });
                                     }
                                 });
@@ -1923,8 +2014,7 @@ impl VeridexApp {
                                                 .on_hover_text("명함 정보 편집 (Ctrl+E)")
                                                 .clicked()
                                             {
-                                                self.form_draft =
-                                                    Some(CardFormDraft::from_card(&card));
+                                                self.open_edit_form(&card);
                                             }
                                             if ui
                                                 .button("vCard")
@@ -1975,7 +2065,10 @@ impl VeridexApp {
                                                     )
                                                     .clicked()
                                             {
-                                                self.open_original_viewer(&card);
+                                                self.open_original_viewer_side(
+                                                    &card,
+                                                    CardSide::Front,
+                                                );
                                             }
                                         },
                                     );
@@ -2103,6 +2196,47 @@ impl VeridexApp {
                                     .map(|fp| fp.websites.as_slice())
                                     .unwrap_or(card.profile.websites.as_slice());
 
+                                let display_direct_phones: &[String] = foreign_eff
+                                    .as_ref()
+                                    .filter(|fp| !fp.direct_phones.is_empty())
+                                    .map(|fp| fp.direct_phones.as_slice())
+                                    .unwrap_or(card.profile.direct_phones.as_slice());
+                                let display_credentials: &[String] = foreign_eff
+                                    .as_ref()
+                                    .filter(|fp| !fp.credentials.is_empty())
+                                    .map(|fp| fp.credentials.as_slice())
+                                    .unwrap_or(card.profile.credentials.as_slice());
+                                let display_sec_aff: &[String] = foreign_eff
+                                    .as_ref()
+                                    .filter(|fp| !fp.secondary_affiliations.is_empty())
+                                    .map(|fp| fp.secondary_affiliations.as_slice())
+                                    .unwrap_or(card.profile.secondary_affiliations.as_slice());
+                                let display_postal: &str = foreign_eff
+                                    .as_ref()
+                                    .map(|fp| fp.postal_code.as_str())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or(card.profile.postal_code.as_str());
+                                let display_sns: &[String] = foreign_eff
+                                    .as_ref()
+                                    .filter(|fp| !fp.sns_links.is_empty())
+                                    .map(|fp| fp.sns_links.as_slice())
+                                    .unwrap_or(card.profile.sns_links.as_slice());
+                                let display_biz: &[String] = foreign_eff
+                                    .as_ref()
+                                    .filter(|fp| !fp.business_areas.is_empty())
+                                    .map(|fp| fp.business_areas.as_slice())
+                                    .unwrap_or(card.profile.business_areas.as_slice());
+                                let display_career: &[String] = foreign_eff
+                                    .as_ref()
+                                    .filter(|fp| !fp.career_history.is_empty())
+                                    .map(|fp| fp.career_history.as_slice())
+                                    .unwrap_or(card.profile.career_history.as_slice());
+                                let display_slogan: &str = foreign_eff
+                                    .as_ref()
+                                    .map(|fp| fp.slogan.as_str())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or(card.profile.slogan.as_str());
+
                                 // Mandatory dual company row: [Logo Image] + [Company Text]
                                 ui.horizontal(|ui| {
                                     ui.add_sized(
@@ -2146,12 +2280,51 @@ impl VeridexApp {
                                         },
                                     );
                                 });
+                                if !showing_foreign && !card.profile.name_hanja.trim().is_empty() {
+                                    render_action_row(
+                                        ui,
+                                        "한자 성명",
+                                        &card.profile.name_hanja,
+                                        MemoFieldTag::General,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
                                 if !display_role_str.is_empty() {
                                     render_action_row(
                                         ui,
                                         "부서/직책",
                                         &display_role_str,
                                         MemoFieldTag::DepartmentTitle,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
+                                if !display_credentials.is_empty() {
+                                    render_action_row(
+                                        ui,
+                                        "학위·자격",
+                                        &display_credentials.join(", "),
+                                        MemoFieldTag::DepartmentTitle,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
+                                for aff in display_sec_aff {
+                                    render_action_row(
+                                        ui,
+                                        "겸임 소속",
+                                        aff,
+                                        MemoFieldTag::Company,
                                         false,
                                         false,
                                         &mut copy_req,
@@ -2177,6 +2350,19 @@ impl VeridexApp {
                                         ui,
                                         "유선전화",
                                         ph,
+                                        MemoFieldTag::Phone,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
+                                for dph in display_direct_phones {
+                                    render_action_row(
+                                        ui,
+                                        "직통전화",
+                                        dph,
                                         MemoFieldTag::Phone,
                                         false,
                                         false,
@@ -2211,6 +2397,19 @@ impl VeridexApp {
                                         &mut memo_tag_req,
                                     );
                                 }
+                                if !display_postal.trim().is_empty() {
+                                    render_action_row(
+                                        ui,
+                                        "우편번호",
+                                        display_postal,
+                                        MemoFieldTag::Address,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
                                 for addr in display_addresses {
                                     render_action_row(
                                         ui,
@@ -2231,6 +2430,74 @@ impl VeridexApp {
                                         web,
                                         MemoFieldTag::Company,
                                         true,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
+                                for sns in display_sns {
+                                    let is_link = sns.starts_with("http")
+                                        || sns.contains(".com/")
+                                        || sns.contains(".kr/");
+                                    render_action_row(
+                                        ui,
+                                        "SNS/채널",
+                                        sns,
+                                        MemoFieldTag::General,
+                                        is_link,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
+                                if !display_biz.is_empty() {
+                                    render_action_row(
+                                        ui,
+                                        "주요 업무",
+                                        &display_biz.join(" · "),
+                                        MemoFieldTag::Company,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
+                                for ch in display_career {
+                                    render_action_row(
+                                        ui,
+                                        "주요 경력",
+                                        ch,
+                                        MemoFieldTag::General,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
+                                if !card.profile.certifications.is_empty() {
+                                    render_action_row(
+                                        ui,
+                                        "인증·지정",
+                                        &card.profile.certifications.join(", "),
+                                        MemoFieldTag::Company,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                        &mut memo_tag_req,
+                                    );
+                                }
+                                if !display_slogan.trim().is_empty() {
+                                    render_action_row(
+                                        ui,
+                                        "슬로건",
+                                        display_slogan,
+                                        MemoFieldTag::Company,
+                                        false,
                                         false,
                                         &mut copy_req,
                                         &mut open_req,
@@ -2291,56 +2558,149 @@ impl VeridexApp {
                                     ui.add_space(12.0);
                                     ui.separator();
                                     ui.add_space(8.0);
-                                    ui.label(
-                                        RichText::new(if front_thumb.is_some() && back_thumb.is_some() {
-                                            "저장된 명함 원본 이미지 (앞면 · 뒷면)"
-                                        } else {
-                                            "저장된 명함 원본 이미지"
-                                        })
-                                        .family(bold_family())
-                                        .size(12.0)
-                                        .color(p.text_muted),
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        if let Some(ref ftex) = front_thumb {
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new("앞면")
-                                                        .size(10.5)
-                                                        .color(p.text_muted),
-                                                );
-                                                let resp = ui.add(
-                                                    egui::Image::new(ftex)
-                                                        .max_size(Vec2::new(320.0, 190.0))
-                                                        .corner_radius(CornerRadius::same(6))
-                                                        .sense(egui::Sense::click()),
-                                                );
-                                                if resp.clicked() {
-                                                    self.open_original_viewer(&card);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(
+                                                if front_thumb.is_some() && back_thumb.is_some() {
+                                                    "저장된 명함 원본 이미지 (앞면 · 뒷면)"
+                                                } else {
+                                                    "저장된 명함 원본 이미지"
+                                                },
+                                            )
+                                            .family(bold_family())
+                                            .size(12.5)
+                                            .color(p.text_muted),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .small_button("큰 창으로 확대/회전 보기")
+                                                    .clicked()
+                                                {
+                                                    let side = if front_thumb.is_some() {
+                                                        CardSide::Front
+                                                    } else {
+                                                        CardSide::Back
+                                                    };
+                                                    self.open_original_viewer_side(&card, side);
                                                 }
-                                            });
-                                        }
-                                        if let Some(ref btex) = back_thumb {
-                                            ui.add_space(10.0);
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new("뒷면")
-                                                        .size(10.5)
-                                                        .color(p.text_muted),
-                                                );
-                                                let resp = ui.add(
-                                                    egui::Image::new(btex)
-                                                        .max_size(Vec2::new(320.0, 190.0))
-                                                        .corner_radius(CornerRadius::same(6))
-                                                        .sense(egui::Sense::click()),
-                                                );
-                                                if resp.clicked() {
-                                                    self.open_original_viewer(&card);
-                                                }
-                                            });
-                                        }
+                                            },
+                                        );
                                     });
+                                    ui.add_space(6.0);
+                                    let avail_w = ui.available_width();
+                                    if let (Some(ftex), Some(btex)) =
+                                        (front_thumb.as_ref(), back_thumb.as_ref())
+                                    {
+                                        if avail_w >= 820.0 {
+                                            let img_w = ((avail_w - 20.0) * 0.5).min(620.0);
+                                            ui.columns(2, |cols| {
+                                                cols[0].vertical(|ui| {
+                                                    ui.label(
+                                                        RichText::new("앞면 (클릭 시 크게 보기)")
+                                                            .size(11.0)
+                                                            .color(p.text_muted),
+                                                    );
+                                                    let resp = ui.add(
+                                                        egui::Image::new(ftex)
+                                                            .max_size(Vec2::new(img_w, 400.0))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .sense(egui::Sense::click()),
+                                                    );
+                                                    if resp.clicked() {
+                                                        self.open_original_viewer_side(
+                                                            &card,
+                                                            CardSide::Front,
+                                                        );
+                                                    }
+                                                });
+                                                cols[1].vertical(|ui| {
+                                                    ui.label(
+                                                        RichText::new("뒷면 (클릭 시 크게 보기)")
+                                                            .size(11.0)
+                                                            .color(p.text_muted),
+                                                    );
+                                                    let resp = ui.add(
+                                                        egui::Image::new(btex)
+                                                            .max_size(Vec2::new(img_w, 400.0))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .sense(egui::Sense::click()),
+                                                    );
+                                                    if resp.clicked() {
+                                                        self.open_original_viewer_side(
+                                                            &card,
+                                                            CardSide::Back,
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        } else {
+                                            let img_w = (avail_w - 8.0).min(760.0);
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new("앞면 (클릭 시 크게 보기)")
+                                                        .size(11.0)
+                                                        .color(p.text_muted),
+                                                );
+                                                if ui
+                                                    .add(
+                                                        egui::Image::new(ftex)
+                                                            .max_size(Vec2::new(img_w, 440.0))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .sense(egui::Sense::click()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.open_original_viewer_side(
+                                                        &card,
+                                                        CardSide::Front,
+                                                    );
+                                                }
+                                                ui.add_space(10.0);
+                                                ui.label(
+                                                    RichText::new("뒷면 (클릭 시 크게 보기)")
+                                                        .size(11.0)
+                                                        .color(p.text_muted),
+                                                );
+                                                if ui
+                                                    .add(
+                                                        egui::Image::new(btex)
+                                                            .max_size(Vec2::new(img_w, 440.0))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .sense(egui::Sense::click()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.open_original_viewer_side(
+                                                        &card,
+                                                        CardSide::Back,
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    } else if let Some(tex) =
+                                        front_thumb.as_ref().or(back_thumb.as_ref())
+                                    {
+                                        let side = if front_thumb.is_some() {
+                                            CardSide::Front
+                                        } else {
+                                            CardSide::Back
+                                        };
+                                        let img_w = (avail_w - 8.0).clamp(320.0, 860.0);
+                                        let resp = ui.add(
+                                            egui::Image::new(tex)
+                                                .max_size(Vec2::new(img_w, 500.0))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .sense(egui::Sense::click()),
+                                        );
+                                        if resp
+                                            .on_hover_text("클릭하면 큰 창으로 확대합니다")
+                                            .clicked()
+                                        {
+                                            self.open_original_viewer_side(&card, side);
+                                        }
+                                    }
                                 }
                             });
 
@@ -2431,121 +2791,213 @@ impl VeridexApp {
             "새 명함 등록"
         };
         let mut keep_open = true;
+        let mut cancel_clicked = false;
         let mut save_clicked = false;
+        let mut open_draft_viewer = false;
 
         let mut trigger_extract_img: Option<image::DynamicImage> = None;
         let mut trigger_extract_back_img: Option<image::DynamicImage> = None;
+        let (default_pos, default_size) = responsive_window_rect(ctx, 1180.0, 780.0);
 
         egui::Window::new(title)
+            .id(egui::Id::new("veridex_card_form_modal"))
             .collapsible(false)
             .resizable(true)
-            .default_width(680.0)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .movable(true)
+            .default_pos(default_pos)
+            .default_size(default_size)
+            .min_size([720.0, 500.0])
+            .constrain_to(ctx.screen_rect())
             .open(&mut keep_open)
             .show(ctx, |ui| {
-                ScrollArea::vertical().max_height(580.0).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("앞면 이미지 불러오기...").clicked() {
-                            if let Some(img) = pick_image_file("명함 앞면 이미지 선택") {
-                                if self.auto_extract_on_import {
-                                    trigger_extract_img = Some(img.clone());
-                                }
-                                draft.front_image = Some(img);
-                                self.textures.remove("draft::front");
+                // Top action toolbar
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("앞면 불러오기 (이미지/PDF)...").clicked() {
+                        if let Some(img) = pick_image_file("명함 앞면 이미지/PDF 선택") {
+                            if self.auto_extract_on_import {
+                                trigger_extract_img = Some(img.clone());
                             }
+                            draft.front_image = Some(img);
+                            draft.front_image_dirty = true;
+                            draft.preview_side = CardSide::Front;
+                            self.textures.remove("draft::front");
                         }
-                        if ui.button("뒷면 이미지 불러오기...").clicked() {
-                            if let Some(img) = pick_image_file("명함 뒷면 이미지 선택") {
-                                if self.auto_extract_on_import {
-                                    trigger_extract_back_img = Some(img.clone());
-                                }
-                                draft.back_image = Some(img);
-                                self.textures.remove("draft::back");
+                    }
+                    if ui.button("뒷면 불러오기 (이미지/PDF)...").clicked() {
+                        if let Some(img) = pick_image_file("명함 뒷면 이미지/PDF 선택") {
+                            if self.auto_extract_on_import {
+                                trigger_extract_back_img = Some(img.clone());
                             }
+                            draft.back_image = Some(img);
+                            draft.back_image_dirty = true;
+                            draft.preview_side = CardSide::Back;
+                            self.textures.remove("draft::back");
                         }
-                        if let Some(ref front) = draft.front_image {
-                            if self.extracting {
-                                ui.spinner();
-                                ui.label(
-                                    RichText::new("앞면 분석 중...")
-                                        .size(12.0)
-                                        .color(p.accent_navy),
-                                );
-                            } else if ui
-                                .button("앞면 자동 추출")
-                                .on_hover_text("앞면에서 인적사항·로고·인물사진·배경을 추출합니다")
-                                .clicked()
-                            {
-                                trigger_extract_img = Some(front.clone());
-                            }
+                    }
+                    if let Some(ref front) = draft.front_image {
+                        if self.extracting {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("앞면 분석 중...")
+                                    .size(12.0)
+                                    .color(p.accent_navy),
+                            );
+                        } else if ui
+                            .button("앞면 자동 추출")
+                            .on_hover_text("앞면에서 인적사항·로고·인물사진·배경을 추출합니다")
+                            .clicked()
+                        {
+                            trigger_extract_img = Some(front.clone());
                         }
-                        if let Some(ref back) = draft.back_image {
-                            if self.extracting_back {
-                                ui.spinner();
-                                ui.label(
-                                    RichText::new("뒷면 분석 중...")
-                                        .size(12.0)
-                                        .color(p.accent_navy),
-                                );
-                            } else if ui
-                                .button("뒷면 외국어 추출")
-                                .on_hover_text("뒷면에서 외국어 신상명세를 OCR 추출합니다")
-                                .clicked()
-                            {
-                                trigger_extract_back_img = Some(back.clone());
-                            }
+                    }
+                    if let Some(ref back) = draft.back_image {
+                        if self.extracting_back {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("뒷면 분석 중...")
+                                    .size(12.0)
+                                    .color(p.accent_navy),
+                            );
+                        } else if ui
+                            .button("뒷면 외국어 추출")
+                            .on_hover_text("뒷면에서 외국어 신상명세를 OCR 추출합니다")
+                            .clicked()
+                        {
+                            trigger_extract_back_img = Some(back.clone());
                         }
-                    });
-                    if draft.front_image.is_some() || draft.back_image.is_some() {
-                        ui.add_space(6.0);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                let has_images = draft.front_image.is_some() || draft.back_image.is_some();
+                let footer_h = 54.0_f32;
+                let body_h = (ui.available_height() - footer_h).max(180.0);
+                let total_w = ui.available_width();
+                let side_by_side = has_images && total_w >= 860.0;
+
+                let render_preview_pane =
+                    |ui: &mut egui::Ui,
+                     draft: &mut CardFormDraft,
+                     textures: &mut TextureCache,
+                     max_h: f32,
+                     open_viewer_flag: &mut bool| {
                         ui.horizontal_wrapped(|ui| {
-                            if let Some(ref front) = draft.front_image {
-                                let tex = self.textures.put_image(ctx, "draft::front", front);
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new("앞면 원본").size(10.5).color(p.text_muted),
-                                    );
-                                    ui.add(
-                                        egui::Image::new(&tex)
-                                            .max_size(Vec2::new(240.0, 140.0))
-                                            .corner_radius(CornerRadius::same(6)),
-                                    );
-                                });
+                            if draft.front_image.is_some()
+                                && ui
+                                    .selectable_label(
+                                        draft.preview_side == CardSide::Front,
+                                        "앞면 원본",
+                                    )
+                                    .clicked()
+                            {
+                                draft.preview_side = CardSide::Front;
                             }
-                            if let Some(ref back) = draft.back_image {
-                                let btex = self.textures.put_image(ctx, "draft::back", back);
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new("뒷면 원본").size(10.5).color(p.success),
-                                    );
-                                    ui.add(
-                                        egui::Image::new(&btex)
-                                            .max_size(Vec2::new(240.0, 140.0))
-                                            .corner_radius(CornerRadius::same(6)),
-                                    );
-                                });
+                            if draft.back_image.is_some()
+                                && ui
+                                    .selectable_label(
+                                        draft.preview_side == CardSide::Back,
+                                        "뒷면 원본",
+                                    )
+                                    .clicked()
+                            {
+                                draft.preview_side = CardSide::Back;
                             }
-                            if let Some(ref logo) = draft.extracted_logo {
-                                let ltex = self.textures.put_image(ctx, "draft::logo", logo);
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new("추출 로고").size(10.5).color(p.text_muted),
-                                    );
-                                    ui.add(egui::Image::new(&ltex).max_size(Vec2::new(72.0, 60.0)));
-                                });
+                            ui.separator();
+                            if ui.selectable_label(draft.preview_fit, "맞춤").clicked() {
+                                draft.preview_fit = true;
+                                draft.preview_zoom = 1.0;
                             }
-                            if let Some(ref pt) = draft.extracted_portrait {
-                                let ptex = self.textures.put_image(ctx, "draft::portrait", pt);
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new("추출 사진").size(10.5).color(p.text_muted),
-                                    );
-                                    ui.add(egui::Image::new(&ptex).max_size(Vec2::new(56.0, 72.0)));
-                                });
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut draft.preview_zoom, 0.7..=3.0)
+                                        .suffix("x"),
+                                )
+                                .changed()
+                            {
+                                draft.preview_fit = false;
+                            }
+                            if ui.small_button("큰 뷰어").clicked() {
+                                *open_viewer_flag = true;
                             }
                         });
-                    }
-                    ui.add_space(10.0);
+                        ui.add_space(4.0);
+
+                        let active = match draft.preview_side {
+                            CardSide::Front => {
+                                draft.front_image.as_ref().or(draft.back_image.as_ref())
+                            }
+                            CardSide::Back => {
+                                draft.back_image.as_ref().or(draft.front_image.as_ref())
+                            }
+                        };
+                        let tex_key =
+                            if draft.preview_side == CardSide::Back && draft.back_image.is_some() {
+                                "draft::back"
+                            } else {
+                                "draft::front"
+                            };
+
+                        if let Some(img) = active {
+                            let tex = textures.put_image(ctx, tex_key, img);
+                            let iw = img.width().max(1) as f32;
+                            let ih = img.height().max(1) as f32;
+                            let avail_w = (ui.available_width() - 10.0).max(240.0);
+                            let asset_strip_h = if draft.extracted_logo.is_some()
+                                || draft.extracted_portrait.is_some()
+                            {
+                                78.0
+                            } else {
+                                0.0
+                            };
+                            let viewport_h = (max_h - 40.0 - asset_strip_h).max(160.0);
+                            let disp = if draft.preview_fit {
+                                let s = (avail_w / iw).min(viewport_h / ih);
+                                Vec2::new(iw * s, ih * s)
+                            } else {
+                                let base_w = avail_w;
+                                let base_h = ih * (base_w / iw);
+                                Vec2::new(base_w * draft.preview_zoom, base_h * draft.preview_zoom)
+                            };
+                            ScrollArea::both()
+                                .id_salt("draft_preview_scroll")
+                                .max_height(viewport_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        let resp = ui.add(
+                                            egui::Image::new(&tex)
+                                                .fit_to_exact_size(disp)
+                                                .corner_radius(CornerRadius::same(8))
+                                                .sense(egui::Sense::click()),
+                                        );
+                                        if resp.on_hover_text("클릭하면 큰 뷰어로 엽니다").clicked()
+                                        {
+                                            *open_viewer_flag = true;
+                                        }
+                                    });
+                                });
+                        }
+                        if draft.extracted_logo.is_some() || draft.extracted_portrait.is_some() {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if let Some(ref logo) = draft.extracted_logo {
+                                    let ltex = textures.put_image(ctx, "draft::logo", logo);
+                                    ui.label(RichText::new("로고").size(10.5).color(p.text_muted));
+                                    ui.add(egui::Image::new(&ltex).max_size(Vec2::new(96.0, 56.0)));
+                                }
+                                if let Some(ref pt) = draft.extracted_portrait {
+                                    let ptex = textures.put_image(ctx, "draft::portrait", pt);
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new("인물").size(10.5).color(p.text_muted));
+                                    ui.add(egui::Image::new(&ptex).max_size(Vec2::new(56.0, 60.0)));
+                                }
+                            });
+                        }
+                    };
+
+                let render_fields_pane = |ui: &mut egui::Ui, draft: &mut CardFormDraft| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(
                             &mut draft.editing_foreign_tab,
@@ -2555,55 +3007,123 @@ impl VeridexApp {
                         ui.selectable_value(
                             &mut draft.editing_foreign_tab,
                             true,
-                            "외국어 신상명세 (뒷면)",
+                            "외국어 신상명세 (뒷면/영문)",
                         );
                     });
                     ui.separator();
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
 
+                    let input_w = (ui.available_width() - 135.0).max(200.0);
                     if !draft.editing_foreign_tab {
+                        ui.label(
+                            RichText::new("기본 인적사항")
+                                .family(bold_family())
+                                .size(12.0)
+                                .color(p.accent_navy),
+                        );
+                        ui.add_space(4.0);
                         egui::Grid::new("card_form_grid")
                             .num_columns(2)
-                            .spacing([12.0, 8.0])
+                            .spacing([12.0, 7.0])
                             .show(ui, |ui| {
-                                form_row(ui, "성명 *", &mut draft.name, "홍길동");
+                                form_row(ui, "성명 *", &mut draft.name, "홍길동", input_w);
+                                form_row(ui, "한자 성명", &mut draft.name_hanja, "洪吉童", input_w);
                                 form_row(
                                     ui,
                                     "영문/부기 성명",
                                     &mut draft.name_sub,
                                     "Hong Gil-dong",
+                                    input_w,
                                 );
-                                form_row(ui, "회사명 *", &mut draft.company, "(주)테크노베이션");
+                                form_row(
+                                    ui,
+                                    "회사/기관명 *",
+                                    &mut draft.company,
+                                    "(주)테크노베이션",
+                                    input_w,
+                                );
                                 form_row(
                                     ui,
                                     "영문/부기 회사명",
                                     &mut draft.company_sub,
                                     "TECHNOVATION Inc.",
+                                    input_w,
                                 );
-                                form_row(ui, "부서명", &mut draft.department, "AI솔루션본부");
-                                form_row(ui, "직책/직급", &mut draft.title, "수석연구원");
+                                form_row(
+                                    ui,
+                                    "부서명",
+                                    &mut draft.department,
+                                    "AI솔루션본부",
+                                    input_w,
+                                );
+                                form_row(ui, "직책/직급", &mut draft.title, "수석연구원", input_w);
+                                form_row(ui, "우편번호", &mut draft.postal_code, "06234", input_w);
+                                form_row(
+                                    ui,
+                                    "기관 슬로건",
+                                    &mut draft.slogan,
+                                    "미래를 여는 혁신",
+                                    input_w,
+                                );
                             });
 
-                        ui.add_space(10.0);
-                        ui.separator();
                         ui.add_space(8.0);
-
-                        render_multi_field(ui, "휴대폰", &mut draft.mobiles, "010-1234-5678", p);
-                        ui.add_space(6.0);
-                        render_multi_field(ui, "유선전화", &mut draft.phones, "02-987-6543", p);
-                        ui.add_space(6.0);
-                        render_multi_field(ui, "팩스", &mut draft.faxes, "02-987-6544", p);
-                        ui.add_space(6.0);
-                        render_multi_field(ui, "이메일", &mut draft.emails, "user@company.com", p);
+                        render_multi_field(
+                            ui,
+                            "학위·자격·면허",
+                            &mut draft.credentials,
+                            "예: 공학박사, 변호사, 공인회계사, 기술사",
+                            p,
+                        );
                         ui.add_space(6.0);
                         render_multi_field(
                             ui,
-                            "주소",
+                            "겸임 소속·겸직",
+                            &mut draft.secondary_affiliations,
+                            "예: OO대학교 특임교수, OO협회 자문위원",
+                            p,
+                        );
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("연락처·온라인")
+                                .family(bold_family())
+                                .size(12.0)
+                                .color(p.accent_navy),
+                        );
+                        ui.add_space(4.0);
+                        render_multi_field(ui, "휴대폰", &mut draft.mobiles, "010-1234-5678", p);
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "유선/대표전화",
+                            &mut draft.phones,
+                            "02-987-6543",
+                            p,
+                        );
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "직통/내선번호",
+                            &mut draft.direct_phones,
+                            "02-987-6548",
+                            p,
+                        );
+                        ui.add_space(5.0);
+                        render_multi_field(ui, "팩스", &mut draft.faxes, "02-987-6544", p);
+                        ui.add_space(5.0);
+                        render_multi_field(ui, "이메일", &mut draft.emails, "user@company.com", p);
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "주소 (본사/지사 등)",
                             &mut draft.addresses,
                             "서울특별시 강남구 테헤란로 123",
                             p,
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(5.0);
                         render_multi_field(
                             ui,
                             "웹사이트",
@@ -2611,49 +3131,125 @@ impl VeridexApp {
                             "https://www.company.com",
                             p,
                         );
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "SNS·유튜브·QR",
+                            &mut draft.sns_links,
+                            "https://instagram.com/...",
+                            p,
+                        );
+
+                        ui.add_space(10.0);
+                        ui.separator();
                         ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("상세 이력·인증")
+                                .family(bold_family())
+                                .size(12.0)
+                                .color(p.accent_navy),
+                        );
+                        ui.add_space(4.0);
+                        render_multi_field(
+                            ui,
+                            "주요 업무·사업분야·진료과목",
+                            &mut draft.business_areas,
+                            "예: 기업자문, 설비공사, 통증클리닉",
+                            p,
+                        );
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "주요 경력·약력",
+                            &mut draft.career_history,
+                            "예: (전) OO연구원 팀장",
+                            p,
+                        );
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "인증·지정 마크",
+                            &mut draft.certifications,
+                            "예: ISO 9001, 여성기업",
+                            p,
+                        );
+                        ui.add_space(5.0);
                         render_extra_fields_editor(ui, &mut draft.extra_fields, p);
                     } else {
                         egui::Grid::new("card_foreign_form_grid")
                             .num_columns(2)
-                            .spacing([12.0, 8.0])
+                            .spacing([12.0, 7.0])
                             .show(ui, |ui| {
                                 form_row(
                                     ui,
                                     "언어 표기",
                                     &mut draft.foreign.language_hint,
                                     "EN / JP / CN 등",
+                                    input_w,
                                 );
                                 form_row(
                                     ui,
                                     "외국어 성명",
                                     &mut draft.foreign.name,
                                     "Gil-dong Hong",
+                                    input_w,
                                 );
                                 form_row(
                                     ui,
                                     "외국어 회사명",
                                     &mut draft.foreign.company,
                                     "TECHNOVATION Inc.",
+                                    input_w,
                                 );
                                 form_row(
                                     ui,
                                     "외국어 부서",
                                     &mut draft.foreign.department,
                                     "AI Solutions Division",
+                                    input_w,
                                 );
                                 form_row(
                                     ui,
                                     "외국어 직책",
                                     &mut draft.foreign.title,
                                     "Principal Researcher",
+                                    input_w,
+                                );
+                                form_row(
+                                    ui,
+                                    "우편번호",
+                                    &mut draft.foreign.postal_code,
+                                    "06234",
+                                    input_w,
+                                );
+                                form_row(
+                                    ui,
+                                    "슬로건",
+                                    &mut draft.foreign.slogan,
+                                    "Innovating the Future",
+                                    input_w,
                                 );
                             });
 
-                        ui.add_space(10.0);
-                        ui.separator();
                         ui.add_space(8.0);
-
+                        render_multi_field(
+                            ui,
+                            "학위·자격 (외국어)",
+                            &mut draft.foreign.credentials,
+                            "Ph.D., CPA, FRM",
+                            p,
+                        );
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "겸임 소속 (외국어)",
+                            &mut draft.foreign.secondary_affiliations,
+                            "Adjunct Professor",
+                            p,
+                        );
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(6.0);
                         render_multi_field(
                             ui,
                             "휴대폰 (국제)",
@@ -2661,7 +3257,7 @@ impl VeridexApp {
                             "+82-10-1234-5678",
                             p,
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(5.0);
                         render_multi_field(
                             ui,
                             "유선전화 (국제)",
@@ -2669,7 +3265,15 @@ impl VeridexApp {
                             "+82-2-987-6543",
                             p,
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "직통전화 (국제)",
+                            &mut draft.foreign.direct_phones,
+                            "+82-2-987-6548",
+                            p,
+                        );
+                        ui.add_space(5.0);
                         render_multi_field(
                             ui,
                             "팩스 (국제)",
@@ -2677,7 +3281,7 @@ impl VeridexApp {
                             "+82-2-987-6544",
                             p,
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(5.0);
                         render_multi_field(
                             ui,
                             "이메일",
@@ -2685,7 +3289,7 @@ impl VeridexApp {
                             "user@company.com",
                             p,
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(5.0);
                         render_multi_field(
                             ui,
                             "외국어 주소",
@@ -2693,7 +3297,7 @@ impl VeridexApp {
                             "123 Teheran-ro, Gangnam-gu, Seoul, Korea",
                             p,
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(5.0);
                         render_multi_field(
                             ui,
                             "웹사이트",
@@ -2701,43 +3305,137 @@ impl VeridexApp {
                             "https://www.company.com",
                             p,
                         );
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "SNS/채널",
+                            &mut draft.foreign.sns_links,
+                            "https://linkedin.com/in/...",
+                            p,
+                        );
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "주요 업무 (외국어)",
+                            &mut draft.foreign.business_areas,
+                            "Consulting",
+                            p,
+                        );
+                        ui.add_space(5.0);
+                        render_multi_field(
+                            ui,
+                            "주요 경력 (외국어)",
+                            &mut draft.foreign.career_history,
+                            "Former Director",
+                            p,
+                        );
                     }
+                };
 
-                    let warnings = draft.validation_warnings();
-                    if !warnings.is_empty() {
-                        ui.add_space(8.0);
-                        egui::Frame::new()
-                            .fill(p.important_bg)
-                            .stroke(Stroke::new(1.0_f32, p.important_border))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                for w in warnings {
-                                    ui.label(
-                                        RichText::new(format!("⚠ {w}"))
-                                            .size(11.5)
-                                            .color(p.important_border),
+                if side_by_side {
+                    let left_w = (total_w * 0.48).clamp(360.0, 720.0);
+                    let right_w = (total_w - left_w - 22.0).max(360.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(total_w, body_h),
+                        egui::Layout::left_to_right(egui::Align::TOP),
+                        |ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(left_w, body_h),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    render_preview_pane(
+                                        ui,
+                                        &mut draft,
+                                        &mut self.textures,
+                                        body_h,
+                                        &mut open_draft_viewer,
                                     );
-                                }
-                            });
-                    }
-
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let save_btn = egui::Button::new(
-                                RichText::new("저장")
-                                    .family(bold_family())
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(p.accent_navy);
-                            if ui.add(save_btn).clicked() {
-                                save_clicked = true;
+                                },
+                            );
+                            ui.separator();
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(right_w, body_h),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ScrollArea::vertical()
+                                        .id_salt("card_form_fields_scroll")
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            render_fields_pane(ui, &mut draft);
+                                        });
+                                },
+                            );
+                        },
+                    );
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("card_form_stack_scroll")
+                        .max_height(body_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if has_images {
+                                render_preview_pane(
+                                    ui,
+                                    &mut draft,
+                                    &mut self.textures,
+                                    360.0,
+                                    &mut open_draft_viewer,
+                                );
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(6.0);
                             }
+                            render_fields_pane(ui, &mut draft);
                         });
+                }
+
+                // Pinned bottom validation & save footer
+                ui.add_space(6.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let warnings = draft.validation_warnings();
+                    if let Some(first_w) = warnings.first() {
+                        ui.label(
+                            RichText::new(format!("⚠ {first_w}"))
+                                .size(11.5)
+                                .color(p.important_border),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let save_btn = egui::Button::new(
+                            RichText::new("저장")
+                                .family(bold_family())
+                                .color(Color32::WHITE),
+                        )
+                        .fill(p.accent_navy);
+                        if ui.add(save_btn).clicked() {
+                            save_clicked = true;
+                        }
+                        if ui.button("취소").clicked() {
+                            cancel_clicked = true;
+                        }
                     });
                 });
             });
+        if cancel_clicked {
+            keep_open = false;
+        }
+
+        if open_draft_viewer {
+            self.textures.remove("viewer::front");
+            self.textures.remove("viewer::back");
+            self.viewer = Some(OriginalViewerState::open_side(
+                String::new(),
+                if draft.name.trim().is_empty() {
+                    "편집 중인 명함".into()
+                } else {
+                    draft.name.clone()
+                },
+                draft.front_image.clone(),
+                draft.back_image.clone(),
+                draft.preview_side,
+            ));
+        }
 
         if save_clicked {
             self.save_form_draft(draft);
@@ -2952,21 +3650,14 @@ impl VeridexApp {
             OnboardingAction::Skip => {
                 let _ = self.repo.set_setting("onboarding_completed", "true");
             }
-            OnboardingAction::Finish {
-                extraction_mode,
-                load_samples,
-            } => {
+            OnboardingAction::Finish { extraction_mode } => {
                 self.ai_config.mode = extraction_mode;
                 if let Ok(json) = serde_json::to_string(&self.ai_config) {
                     let _ = self.repo.set_setting("ai_config_json", &json);
                 }
                 let _ = self.repo.set_setting("onboarding_completed", "true");
-                if load_samples && self.cards.is_empty() {
-                    self.load_sample_cards();
-                } else {
-                    self.toasts
-                        .push(ToastKind::Success, "VERIDEX 초기 설정이 완료되었습니다.");
-                }
+                self.toasts
+                    .push(ToastKind::Success, "VERIDEX 초기 설정이 완료되었습니다.");
             }
         }
     }
@@ -3145,12 +3836,12 @@ impl VeridexApp {
     }
 }
 
-fn form_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+fn form_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, width: f32) {
     ui.label(RichText::new(label).family(bold_family()).size(12.5));
     ui.add(
         egui::TextEdit::singleline(value)
             .hint_text(hint)
-            .desired_width(400.0),
+            .desired_width(width),
     );
     ui.end_row();
 }

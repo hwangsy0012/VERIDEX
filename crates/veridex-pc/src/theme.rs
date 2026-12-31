@@ -140,3 +140,20 @@ pub fn apply_executive_theme(ctx: &egui::Context, mode: ThemeMode) {
     style.spacing.window_margin = egui::Margin::same(16);
     ctx.set_style(style);
 }
+
+/// Computes an initial centered window position and clamped default size without locking resizing.
+pub fn responsive_window_rect(
+    ctx: &egui::Context,
+    desired_w: f32,
+    desired_h: f32,
+) -> (egui::Pos2, egui::Vec2) {
+    let screen = ctx.screen_rect();
+    let max_w = (screen.width() - 32.0).max(480.0);
+    let max_h = (screen.height() - 32.0).max(360.0);
+    let size = egui::vec2(desired_w.min(max_w), desired_h.min(max_h));
+    let pos = egui::pos2(
+        screen.left() + ((screen.width() - size.x) * 0.5).max(8.0),
+        screen.top() + ((screen.height() - size.y) * 0.5).max(8.0),
+    );
+    (pos, size)
+}

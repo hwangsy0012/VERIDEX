@@ -42,11 +42,17 @@ impl RestoreReport {
 pub fn export_csv(cards: &[BusinessCard], path: &Path) -> Result<usize> {
     let mut out = String::from("\u{FEFF}");
     out.push_str(
-        "성명,영문/보조성명,회사명,영문회사명,부서,직책,휴대폰,유선전화,팩스,이메일,주소,웹사이트,중요메모,전체메모,수정일시\r\n",
+        "성명,한자성명,영문/보조성명,학위/자격,회사명,영문회사명,부서,직책,겸임소속,휴대폰,유선전화,직통전화,팩스,이메일,우편번호,주소,웹사이트,SNS/채널,주요업무/사업분야,주요경력,인증/지정,슬로건,기타항목,중요메모,전체메모,수정일시\r\n",
     );
 
     for card in cards {
         let p = &card.profile;
+        let extras: Vec<String> = p
+            .extra_fields
+            .iter()
+            .filter(|e| !e.label.trim().is_empty() || !e.value.trim().is_empty())
+            .map(|e| format!("{}: {}", e.label.trim(), e.value.trim()))
+            .collect();
         let important_memos: Vec<String> = card
             .active_memos()
             .filter(|m| m.is_important)
@@ -61,17 +67,28 @@ pub fn export_csv(cards: &[BusinessCard], path: &Path) -> Result<usize> {
             .collect();
         let row = [
             p.name.as_str(),
+            p.name_hanja.as_str(),
             p.name_sub.as_str(),
+            &p.credentials.join(" / "),
             p.company.as_str(),
             p.company_sub.as_str(),
             p.department.as_str(),
             p.title.as_str(),
+            &p.secondary_affiliations.join(" / "),
             &p.mobiles.join(" / "),
             &p.phones.join(" / "),
+            &p.direct_phones.join(" / "),
             &p.faxes.join(" / "),
             &p.emails.join(" / "),
+            p.postal_code.as_str(),
             &p.addresses.join(" / "),
             &p.websites.join(" / "),
+            &p.sns_links.join(" / "),
+            &p.business_areas.join(" / "),
+            &p.career_history.join(" | "),
+            &p.certifications.join(" / "),
+            p.slogan.as_str(),
+            &extras.join(" | "),
             &important_memos.join(" | "),
             &all_memos.join(" | "),
             &card.updated_at.to_rfc3339(),
@@ -128,6 +145,9 @@ pub fn export_vcard(cards: &[BusinessCard], path: &Path) -> Result<usize> {
         for tel in &p.phones {
             out.push_str(&format!("TEL;TYPE=WORK:{}\r\n", vcard_escape(tel)));
         }
+        for dtel in &p.direct_phones {
+            out.push_str(&format!("TEL;TYPE=WORK,VOICE:{}\r\n", vcard_escape(dtel)));
+        }
         for fax in &p.faxes {
             out.push_str(&format!("TEL;TYPE=FAX:{}\r\n", vcard_escape(fax)));
         }
@@ -135,18 +155,47 @@ pub fn export_vcard(cards: &[BusinessCard], path: &Path) -> Result<usize> {
             out.push_str(&format!("EMAIL;TYPE=WORK:{}\r\n", vcard_escape(email)));
         }
         for addr in &p.addresses {
-            out.push_str(&format!("ADR;TYPE=WORK:;;{};;;;\r\n", vcard_escape(addr)));
+            out.push_str(&format!(
+                "ADR;TYPE=WORK:;;{};;;{};\r\n",
+                vcard_escape(addr),
+                vcard_escape(&p.postal_code)
+            ));
         }
         for url in &p.websites {
             out.push_str(&format!("URL:{}\r\n", vcard_escape(url)));
         }
-        let notes: Vec<String> = card
-            .active_memos()
-            .map(|m| {
-                let star = if m.is_important { "[중요] " } else { "" };
-                format!("{star}[{}] {}", m.field_tag.label_ko(), m.content)
-            })
-            .collect();
+        for sns in &p.sns_links {
+            out.push_str(&format!("X-SNS:{}\r\n", vcard_escape(sns)));
+        }
+        let mut notes: Vec<String> = Vec::new();
+        if !p.name_hanja.trim().is_empty() {
+            notes.push(format!("한자: {}", p.name_hanja.trim()));
+        }
+        if !p.credentials.is_empty() {
+            notes.push(format!("학위/자격: {}", p.credentials.join(", ")));
+        }
+        if !p.secondary_affiliations.is_empty() {
+            notes.push(format!(
+                "겸임소속: {}",
+                p.secondary_affiliations.join(" / ")
+            ));
+        }
+        if !p.business_areas.is_empty() {
+            notes.push(format!("주요업무: {}", p.business_areas.join(", ")));
+        }
+        if !p.career_history.is_empty() {
+            notes.push(format!("주요경력: {}", p.career_history.join(" | ")));
+        }
+        if !p.certifications.is_empty() {
+            notes.push(format!("인증/지정: {}", p.certifications.join(", ")));
+        }
+        if !p.slogan.trim().is_empty() {
+            notes.push(format!("슬로건: {}", p.slogan.trim()));
+        }
+        for m in card.active_memos() {
+            let star = if m.is_important { "[중요] " } else { "" };
+            notes.push(format!("{star}[{}] {}", m.field_tag.label_ko(), m.content));
+        }
         if !notes.is_empty() {
             out.push_str(&format!("NOTE:{}\r\n", vcard_escape(&notes.join("\n"))));
         }
@@ -344,6 +393,53 @@ mod tests {
         assert!(text.contains("EMAIL;TYPE=WORK:jm@veridex.kr\r\n"));
         assert!(text.contains("NOTE:[중요] [일반] 소개로 알게 됨\r\n"));
         assert!(text.ends_with("END:VCARD\r\n"));
+    }
+
+    #[test]
+    fn csv_and_vcard_include_expanded_fields() {
+        let tmp = TempDir::new().unwrap();
+        let csv_path = tmp.path().join("expanded.csv");
+        let vcf_path = tmp.path().join("expanded.vcf");
+        let card = BusinessCard::new(ContactProfile {
+            name: "홍길동".into(),
+            name_hanja: "洪吉童".into(),
+            credentials: vec!["공학박사".into()],
+            company: "샘플연구소".into(),
+            secondary_affiliations: vec!["한국협회 자문위원".into()],
+            direct_phones: vec!["02-111-2222".into()],
+            postal_code: "06234".into(),
+            addresses: vec!["서울시 강남구 테헤란로 1".into()],
+            sns_links: vec!["https://instagram.com/sample".into()],
+            business_areas: vec!["데이터 분석".into()],
+            career_history: vec!["(전) OO팀장".into()],
+            certifications: vec!["ISO 9001".into()],
+            slogan: "신뢰와 혁신".into(),
+            ..Default::default()
+        });
+        export_csv(std::slice::from_ref(&card), &csv_path).unwrap();
+        let csv_text = std::fs::read_to_string(&csv_path).unwrap();
+        for needle in [
+            "한자성명",
+            "학위/자격",
+            "겸임소속",
+            "직통전화",
+            "우편번호",
+            "洪吉童",
+            "공학박사",
+            "02-111-2222",
+            "06234",
+            "ISO 9001",
+            "신뢰와 혁신",
+        ] {
+            assert!(csv_text.contains(needle), "CSV missing {needle}");
+        }
+
+        export_vcard(&[card], &vcf_path).unwrap();
+        let vcf_text = std::fs::read_to_string(&vcf_path).unwrap();
+        assert!(vcf_text.contains("TEL;TYPE=WORK,VOICE:02-111-2222\r\n"));
+        assert!(vcf_text.contains("ADR;TYPE=WORK:;;서울시 강남구 테헤란로 1;;;06234;\r\n"));
+        assert!(vcf_text.contains("X-SNS:https://instagram.com/sample\r\n"));
+        assert!(vcf_text.contains("학위/자격: 공학박사"));
     }
 
     #[test]

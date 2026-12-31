@@ -385,18 +385,28 @@ pub fn parse_ocr_lines(lines: &[OcrLine]) -> ContactProfile {
             }
         }
 
-        // Extract phone / fax / mobile numbers left-to-right across the entire line
+        // Extract phone / fax / mobile / direct numbers left-to-right across the entire line
         let addr_like = is_address_line(&cleaned_line);
         let extracted_nums = extract_labeled_numbers(&cleaned_line, addr_like);
         if !extracted_nums.is_empty() {
             for (kind, num) in extracted_nums {
                 match kind {
                     NumberKind::Mobile => push_unique(&mut profile.mobiles, num),
+                    NumberKind::Direct => push_unique(&mut profile.direct_phones, num),
                     NumberKind::Fax => push_unique(&mut profile.faxes, num),
                     NumberKind::Phone => push_unique(&mut profile.phones, num),
                 }
             }
             consumed = true;
+        }
+
+        // Extract SNS channels (Facebook, Instagram, LinkedIn, YouTube, Kakao, Naver blog)
+        for token in split_contact_tokens(&cleaned_line) {
+            let cleaned = strip_contact_label(&token);
+            if !is_email(&cleaned) && is_sns_link(&cleaned) {
+                push_unique(&mut profile.sns_links, normalize_website(&cleaned));
+                consumed = true;
+            }
         }
 
         // Extract websites
@@ -412,10 +422,17 @@ pub fn parse_ocr_lines(lines: &[OcrLine]) -> ContactProfile {
         {
             for token in split_contact_tokens(&cleaned_line) {
                 let cleaned = strip_contact_label(&token);
-                if !is_email(&cleaned) && is_website(&cleaned) {
+                if !is_email(&cleaned) && !is_sns_link(&cleaned) && is_website(&cleaned) {
                     push_unique(&mut profile.websites, normalize_website(&cleaned));
                     consumed = true;
                 }
+            }
+        }
+
+        // Capture parenthesized/bracketed/leading 5-digit Korean postal code
+        if profile.postal_code.is_empty() {
+            if let Some(zip) = extract_postal_code(&cleaned_line) {
+                profile.postal_code = zip;
             }
         }
 
@@ -426,6 +443,13 @@ pub fn parse_ocr_lines(lines: &[OcrLine]) -> ContactProfile {
                 push_unique(&mut profile.addresses, addr);
             }
             continue;
+        }
+
+        // Extract Hanja name inside parentheses if present (e.g. "홍길동(洪吉童)")
+        if profile.name_hanja.is_empty() {
+            if let Some(hanja) = extract_parenthesized_hanja(raw_trimmed) {
+                profile.name_hanja = hanja;
+            }
         }
 
         if !consumed {
@@ -605,6 +629,41 @@ pub fn parse_ocr_lines(lines: &[OcrLine]) -> ContactProfile {
         profile.company = std::mem::take(&mut profile.company_sub);
     }
 
+    // Harvest academic degrees & professional licenses into `credentials`
+    for deg_or_lic in [
+        "이학박사",
+        "공학박사",
+        "행정학박사",
+        "경영학박사",
+        "경제학박사",
+        "법학박사",
+        "의학박사",
+        "농학박사",
+        "도시공학박사",
+        "언론학박사",
+        "교통공학박사",
+        "건축학박사",
+        "문학박사",
+        "공인회계사",
+        "세무사",
+        "변리사",
+        "변호사",
+        "노무사",
+        "창업지도사",
+        "기술사",
+        "건축사",
+        "투자자산운용사",
+        "산업보건지도사",
+        "Ph.D",
+        "FRM",
+        "CVS",
+        "P.E.",
+    ] {
+        if profile.title.contains(deg_or_lic) || profile.raw_ocr_text.contains(deg_or_lic) {
+            push_unique(&mut profile.credentials, deg_or_lic.to_string());
+        }
+    }
+
     profile
 }
 
@@ -625,6 +684,7 @@ pub fn parse_raw_text(raw: &str) -> ContactProfile {
 enum NumberKind {
     Mobile,
     Phone,
+    Direct,
     Fax,
 }
 
@@ -803,6 +863,9 @@ fn match_contact_label(slice: &[char]) -> Option<(NumberKind, usize)> {
 
     // Multi-char Korean labels
     for (lbl, kind) in [
+        ("직통번호", NumberKind::Direct),
+        ("직통전화", NumberKind::Direct),
+        ("직통", NumberKind::Direct),
         ("대표번호", NumberKind::Phone),
         ("전화번호", NumberKind::Phone),
         ("전화", NumberKind::Phone),
@@ -820,7 +883,7 @@ fn match_contact_label(slice: &[char]) -> Option<(NumberKind, usize)> {
     // Multi-char ASCII labels
     for (lbl, kind) in [
         ("mobile", NumberKind::Mobile),
-        ("direct", NumberKind::Phone),
+        ("direct", NumberKind::Direct),
         ("phone", NumberKind::Phone),
         ("tel", NumberKind::Phone),
         ("fax", NumberKind::Fax),
@@ -841,11 +904,12 @@ fn match_contact_label(slice: &[char]) -> Option<(NumberKind, usize)> {
         }
     }
 
-    // Single-letter labels: T/F/M followed by '.', ':', or whitespace then digit/'+'
+    // Single-letter labels: T/F/M/D followed by '.', ':', or whitespace then digit/'+'
     if slice.len() >= 2 {
         let ch = slice[0].to_ascii_lowercase();
         let kind = match ch {
             't' => Some(NumberKind::Phone),
+            'd' => Some(NumberKind::Direct),
             'f' => Some(NumberKind::Fax),
             'm' => Some(NumberKind::Mobile),
             _ => None,
@@ -1062,6 +1126,87 @@ fn is_email(token: &str) -> bool {
     } else {
         false
     }
+}
+
+fn is_sns_link(token: &str) -> bool {
+    if token.contains('@') {
+        return false;
+    }
+    let lower = token.to_lowercase();
+    [
+        "facebook.com/",
+        "instagram.com/",
+        "linkedin.com/",
+        "youtube.com/",
+        "youtu.be/",
+        "blog.naver.com/",
+        "open.kakao.com/",
+        "pf.kakao.com/",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+}
+
+fn extract_postal_code(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    // Explicit Korean label: 우)39253, 우편번호 42601
+    for marker in ["우편번호", "우)", "우."] {
+        if let Some(pos) = trimmed.find(marker) {
+            let after = trimmed[pos + marker.len()..].trim_start();
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.len() == 5 {
+                return Some(digits);
+            }
+        }
+    }
+    // Parenthesized/bracketed 5-digit code like (30149) or [39257]
+    let chars: Vec<char> = trimmed.chars().collect();
+    for i in 0..chars.len() {
+        if matches!(chars[i], '(' | '[') && i + 6 < chars.len() {
+            let mid: String = chars[i + 1..i + 6].iter().collect();
+            if mid.chars().all(|c| c.is_ascii_digit()) && matches!(chars[i + 6], ')' | ']') {
+                return Some(mid);
+            }
+        }
+    }
+    // Leading 5 digits on an address line
+    if is_address_line(trimmed) && trimmed.len() >= 6 {
+        let first5: String = trimmed.chars().take(5).collect();
+        if first5.chars().all(|c| c.is_ascii_digit())
+            && trimmed.chars().nth(5).is_some_and(|c| c.is_whitespace())
+        {
+            return Some(first5);
+        }
+    }
+    None
+}
+
+fn extract_parenthesized_hanja(text: &str) -> Option<String> {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '(' || c == '（' {
+            let mut inside = String::new();
+            let mut closed = false;
+            for ic in chars.by_ref() {
+                if ic == ')' || ic == '）' {
+                    closed = true;
+                    break;
+                }
+                inside.push(ic);
+            }
+            let has_hanja = inside.chars().any(is_hanja);
+            let only_hanja = inside
+                .chars()
+                .all(|ch| is_hanja(ch) || ch.is_whitespace() || ch == '·');
+            if closed && has_hanja && only_hanja {
+                let compact: String = inside.chars().filter(|ch| !ch.is_whitespace()).collect();
+                if (2..=5).contains(&compact.chars().count()) {
+                    return Some(compact);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn is_website(token: &str) -> bool {
@@ -2191,5 +2336,30 @@ www sample.co.kr
         assert!(!p.websites.iter().any(|w| w.contains('@')));
         assert!(p.websites.contains(&"https://www.gb.go.kr".to_string()));
         assert!(p.websites.contains(&"https://www.sample.co.kr".to_string()));
+    }
+
+    #[test]
+    fn extracts_hanja_credentials_postal_direct_and_sns() {
+        let raw = r#"
+가상연구원
+홍 길 동 (洪 吉 童)
+공학박사 / 기술사
+T. 02-100-2000 직통 02-100-2001 M. 010-1234-5678
+(06234) 서울특별시 강남구 테헤란로 123
+facebook.com/sample_org instagram.com/sample_org
+"#;
+        let p = parse_raw_text(raw);
+        assert_eq!(p.name, "홍길동");
+        assert_eq!(p.name_hanja, "洪吉童");
+        assert!(p.credentials.contains(&"공학박사".to_string()));
+        assert!(p.credentials.contains(&"기술사".to_string()));
+        assert_eq!(p.direct_phones, vec!["02-100-2001"]);
+        assert_eq!(p.postal_code, "06234");
+        assert!(p
+            .sns_links
+            .contains(&"https://facebook.com/sample_org".to_string()));
+        assert!(p
+            .sns_links
+            .contains(&"https://instagram.com/sample_org".to_string()));
     }
 }

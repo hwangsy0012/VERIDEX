@@ -22,6 +22,7 @@ pub fn find_duplicates(candidate: &BusinessCard, existing: &[BusinessCard]) -> V
         .mobiles
         .iter()
         .chain(candidate.profile.phones.iter())
+        .chain(candidate.profile.direct_phones.iter())
         .map(|s| normalize_phone_digits(s))
         .filter(|d| d.len() >= 8)
         .collect();
@@ -50,6 +51,7 @@ pub fn find_duplicates(candidate: &BusinessCard, existing: &[BusinessCard]) -> V
             .mobiles
             .iter()
             .chain(card.profile.phones.iter())
+            .chain(card.profile.direct_phones.iter())
         {
             let digits = normalize_phone_digits(phone);
             if digits.len() >= 8 && cand_phones.contains(&digits) {
@@ -104,6 +106,9 @@ pub fn merge_duplicate_into(
     if ep.name.trim().is_empty() && !ip.name.trim().is_empty() {
         ep.name = ip.name.clone();
     }
+    if ep.name_hanja.trim().is_empty() && !ip.name_hanja.trim().is_empty() {
+        ep.name_hanja = ip.name_hanja.clone();
+    }
     if ep.name_sub.trim().is_empty() && !ip.name_sub.trim().is_empty() {
         ep.name_sub = ip.name_sub.clone();
     }
@@ -119,6 +124,12 @@ pub fn merge_duplicate_into(
     if ep.title.trim().is_empty() && !ip.title.trim().is_empty() {
         ep.title = ip.title.clone();
     }
+    if ep.postal_code.trim().is_empty() && !ip.postal_code.trim().is_empty() {
+        ep.postal_code = ip.postal_code.clone();
+    }
+    if ep.slogan.trim().is_empty() && !ip.slogan.trim().is_empty() {
+        ep.slogan = ip.slogan.clone();
+    }
     if ep.raw_ocr_text.trim().is_empty() && !ip.raw_ocr_text.trim().is_empty() {
         ep.raw_ocr_text = ip.raw_ocr_text.clone();
     }
@@ -130,12 +141,23 @@ pub fn merge_duplicate_into(
         }
     }
 
+    append_unique_strings(&mut ep.credentials, &ip.credentials, false);
+    append_unique_strings(
+        &mut ep.secondary_affiliations,
+        &ip.secondary_affiliations,
+        false,
+    );
     append_unique_strings(&mut ep.mobiles, &ip.mobiles, true);
     append_unique_strings(&mut ep.phones, &ip.phones, true);
+    append_unique_strings(&mut ep.direct_phones, &ip.direct_phones, true);
     append_unique_strings(&mut ep.faxes, &ip.faxes, true);
     append_unique_strings(&mut ep.emails, &ip.emails, false);
     append_unique_strings(&mut ep.addresses, &ip.addresses, false);
     append_unique_strings(&mut ep.websites, &ip.websites, false);
+    append_unique_strings(&mut ep.sns_links, &ip.sns_links, false);
+    append_unique_strings(&mut ep.business_areas, &ip.business_areas, false);
+    append_unique_strings(&mut ep.career_history, &ip.career_history, false);
+    append_unique_strings(&mut ep.certifications, &ip.certifications, false);
 
     for extra in &ip.extra_fields {
         let exists = ep.extra_fields.iter().any(|e| {

@@ -10,16 +10,12 @@ use crate::theme::Palette;
 pub struct OnboardingState {
     pub step: u8, // 0, 1, 2
     pub extraction_mode: ExtractionMode,
-    pub load_samples_on_finish: bool,
 }
 
 pub enum OnboardingAction {
     None,
     Skip,
-    Finish {
-        extraction_mode: ExtractionMode,
-        load_samples: bool,
-    },
+    Finish { extraction_mode: ExtractionMode },
 }
 
 impl OnboardingState {
@@ -27,7 +23,6 @@ impl OnboardingState {
         Self {
             step: 0,
             extraction_mode: current_mode,
-            load_samples_on_finish: true,
         }
     }
 
@@ -142,9 +137,10 @@ impl OnboardingState {
                                         .color(p.text_muted),
                                 );
                                 ui.add_space(10.0);
-                                ui.checkbox(
-                                    &mut self.load_samples_on_finish,
-                                    "시작 시 로고·배경·메모가 포함된 샘플 명함 3건 바로 불러오기",
+                                ui.label(
+                                    RichText::new("시작 후 상단의 [+ 새 명함 등록] 또는 [일괄 등록]으로 이미지·PDF 스캔을 불러오세요.")
+                                        .size(12.0)
+                                        .color(p.text_secondary),
                                 );
                             }
                         }
@@ -176,7 +172,6 @@ impl OnboardingState {
                             if ui.add(done_btn).clicked() {
                                 action = OnboardingAction::Finish {
                                     extraction_mode: self.extraction_mode,
-                                    load_samples: self.load_samples_on_finish,
                                 };
                             }
                         }

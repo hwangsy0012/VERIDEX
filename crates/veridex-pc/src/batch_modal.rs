@@ -12,7 +12,8 @@ use veridex_vision::{
 use crate::fonts::bold_family;
 use crate::form_modal::CardFormDraft;
 use crate::textures::TextureCache;
-use crate::theme::Palette;
+use crate::theme::{responsive_window_rect, Palette};
+use crate::viewer_modal::CardSide;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchItemStatus {
@@ -80,6 +81,12 @@ pub enum BatchAction {
         draft: Box<CardFormDraft>,
     },
     SaveAllReady(Vec<(usize, CardFormDraft)>),
+    PreviewImage {
+        title: String,
+        front: Option<Box<DynamicImage>>,
+        back: Option<Box<DynamicImage>>,
+        side: CardSide,
+    },
 }
 
 pub struct BatchModalState {
@@ -124,10 +131,34 @@ impl BatchModalState {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
 
-            if self.auto_split_sheets || force_split {
-                if let Ok(img) = veridex_vision::load_image_file(&path) {
-                    let count = self.add_sheet_image(&file_name, img);
-                    added += count;
+            let is_pdf = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+
+            if self.auto_split_sheets || force_split || is_pdf {
+                if let Ok(pages) = veridex_vision::load_document_pages(&path) {
+                    let multi = pages.len() > 1;
+                    for (p_idx, img) in pages.into_iter().enumerate() {
+                        let page_label = if multi {
+                            format!("{file_name} (p{})", p_idx + 1)
+                        } else {
+                            file_name.clone()
+                        };
+                        let count = if self.auto_split_sheets || force_split {
+                            self.add_sheet_image(&page_label, img)
+                        } else {
+                            self.items.push(BatchItem {
+                                file_name: page_label,
+                                path: None,
+                                source_image: Some(img),
+                                status: BatchItemStatus::Pending,
+                                draft: None,
+                            });
+                            1
+                        };
+                        added += count;
+                    }
                     continue;
                 }
             }
@@ -222,25 +253,12 @@ impl BatchModalState {
         };
         let mut draft = CardFormDraft::blank();
         draft.front_image = Some(res.rectified_image);
-        draft.name = res.profile.name;
-        draft.name_sub = res.profile.name_sub;
-        draft.company = res.profile.company;
-        draft.company_sub = res.profile.company_sub;
-        draft.department = res.profile.department;
-        draft.title = res.profile.title;
-        if !res.profile.mobiles.is_empty() {
-            draft.mobiles = res.profile.mobiles;
-        }
-        draft.phones = res.profile.phones;
-        draft.faxes = res.profile.faxes;
-        if !res.profile.emails.is_empty() {
-            draft.emails = res.profile.emails;
-        }
-        draft.addresses = res.profile.addresses;
-        draft.websites = res.profile.websites;
-        draft.raw_ocr_text = res.profile.raw_ocr_text;
+        draft.front_image_dirty = true;
+        draft.apply_extracted_profile(res.profile);
         draft.visual_theme = res.visual_theme;
+        draft.logo_dirty = res.logo.is_some();
         draft.extracted_logo = res.logo;
+        draft.portrait_dirty = res.portrait.is_some();
         draft.extracted_portrait = res.portrait;
         draft.extracted_background = Some(res.background);
         draft.logo_bbox = res.logo_bbox.map(|r| r.to_bbox());
@@ -362,12 +380,16 @@ impl BatchModalState {
         let mut keep_open = true;
         let mut action = BatchAction::None;
 
+        let (default_pos, default_size) = responsive_window_rect(ctx, 1220.0, 800.0);
         egui::Window::new("명함 일괄 등록 및 순차 검수")
+            .id(egui::Id::new("veridex_batch_modal"))
             .collapsible(false)
             .resizable(true)
-            .default_size([940.0, 620.0])
-            .min_size([760.0, 500.0])
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .movable(true)
+            .default_pos(default_pos)
+            .default_size(default_size)
+            .min_size([780.0, 520.0])
+            .constrain_to(ctx.screen_rect())
             .open(&mut keep_open)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -380,32 +402,34 @@ impl BatchModalState {
                     if ui
                         .add_enabled(!self.splitting_sheet_ai, ai_sheet_btn)
                         .on_hover_text(
-                            "Google Gemini Helium API 1회 호출로 스캔 시트(최대 12장)의 모든 명함을 검출·회전·추출합니다 (오류 시 로컬 분할로 자동 폴백)",
+                            "Google Gemini Helium API 1회 호출로 스캔 시트(최대 12장, PDF 지원)의 모든 명함을 검출·회전·추출합니다 (오류 시 로컬 분할로 자동 폴백)",
                         )
                         .clicked()
                     {
                         if let Some(file) = rfd::FileDialog::new()
                             .set_title("AI 정밀 분할할 다중 명함 스캔 시트 선택")
                             .add_filter(
-                                "이미지",
-                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+                                "이미지 및 PDF",
+                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
                             )
                             .pick_file()
                         {
-                            if let Ok(img) = veridex_vision::load_image_file(&file) {
-                                let label = file
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| "sheet.tif".into());
-                                self.cancelled = false;
-                                self.splitting_sheet_ai = true;
-                                self.last_split_notice =
-                                    Some(format!("'{label}' AI 시트 정밀 분할·추출 요청 중..."));
-                                action = BatchAction::StartAiSheetSplit {
-                                    job_id: self.job_id,
-                                    label,
-                                    image: Box::new(img),
-                                };
+                            if let Ok(pages) = veridex_vision::load_document_pages(&file) {
+                                if let Some(img) = pages.into_iter().next() {
+                                    let label = file
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| "sheet.tif".into());
+                                    self.cancelled = false;
+                                    self.splitting_sheet_ai = true;
+                                    self.last_split_notice =
+                                        Some(format!("'{label}' AI 시트 정밀 분할·추출 요청 중..."));
+                                    action = BatchAction::StartAiSheetSplit {
+                                        job_id: self.job_id,
+                                        label,
+                                        image: Box::new(img),
+                                    };
+                                }
                             }
                         }
                     }
@@ -417,15 +441,15 @@ impl BatchModalState {
                     if ui
                         .add(sheet_btn)
                         .on_hover_text(
-                            "평판 스캐너로 여러 장(최대 12장)을 한 장에 스캔한 이미지를 자동 분할해 추출합니다",
+                            "평판 스캐너로 여러 장(최대 12장)을 한 장에 스캔한 이미지·PDF를 자동 분할해 추출합니다",
                         )
                         .clicked()
                     {
                         if let Some(files) = rfd::FileDialog::new()
-                            .set_title("다중 명함 스캔 시트 이미지 선택 (최대 12장 자동 분할)")
+                            .set_title("다중 명함 스캔 시트 선택 (최대 12장 자동 분할)")
                             .add_filter(
-                                "이미지",
-                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+                                "이미지 및 PDF",
+                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
                             )
                             .pick_files()
                         {
@@ -440,12 +464,12 @@ impl BatchModalState {
                             }
                         }
                     }
-                    if ui.button("이미지 여러 장 선택...").clicked() {
+                    if ui.button("이미지/PDF 여러 장...").clicked() {
                         if let Some(files) = rfd::FileDialog::new()
-                            .set_title("일괄 등록할 명함 이미지 선택")
+                            .set_title("일괄 등록할 명함 이미지 또는 PDF 선택")
                             .add_filter(
-                                "이미지",
-                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+                                "이미지 및 PDF",
+                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
                             )
                             .pick_files()
                         {
@@ -596,7 +620,7 @@ impl BatchModalState {
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("지원 형식: PNG, JPG, JPEG, WEBP, BMP")
+                            RichText::new("지원 형식: PNG, JPG, JPEG, WEBP, BMP, TIF, TIFF, PDF")
                                 .size(12.0)
                                 .color(p.text_muted),
                         );
@@ -604,265 +628,526 @@ impl BatchModalState {
                     return;
                 }
 
-                ui.columns(2, |cols| {
-                    // Left queue list
-                    cols[0].set_max_width(290.0);
-                    ScrollArea::vertical()
-                        .id_salt("batch_queue_scroll")
-                        .max_height(430.0)
-                        .show(&mut cols[0], |ui| {
-                            for idx in 0..self.items.len() {
-                                let selected = idx == self.selected_index;
-                                let (name, status_label, status_color) = {
-                                    let it = &self.items[idx];
-                                    let sub = it
-                                        .draft
-                                        .as_ref()
-                                        .map(|d| format!("{} · {}", d.name, d.company))
-                                        .filter(|s| s.trim() != "·")
-                                        .unwrap_or_else(|| it.file_name.clone());
-                                    (sub, it.status.label_ko().to_string(), it.status.color(p))
-                                };
-                                let fill = if selected {
-                                    p.important_bg
-                                } else {
-                                    p.surface_elevated
-                                };
-                                let stroke = if selected {
-                                    Stroke::new(1.5_f32, p.accent_navy)
-                                } else {
-                                    Stroke::new(1.0_f32, p.border)
-                                };
-                                let resp = egui::Frame::new()
-                                    .fill(fill)
-                                    .stroke(stroke)
-                                    .corner_radius(CornerRadius::same(6))
-                                    .inner_margin(Margin::symmetric(10, 7))
+                let footer_reserve = 52.0_f32;
+                let body_h = (ui.available_height() - footer_reserve).max(180.0);
+                let total_w = ui.available_width();
+                let queue_w = (total_w * 0.25).clamp(220.0, 290.0);
+                let right_w = (total_w - queue_w - 22.0).max(320.0);
+                let idx = self.selected_index.min(self.items.len() - 1);
+                let job_id = self.job_id;
+                let item_file = self.items[idx].file_name.clone();
+                let item_status = self.items[idx].status.clone();
+
+                ui.allocate_ui_with_layout(
+                    Vec2::new(total_w, body_h),
+                    egui::Layout::left_to_right(egui::Align::TOP),
+                    |ui| {
+                        // Left queue list
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(queue_w, body_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ScrollArea::vertical()
+                                    .id_salt("batch_queue_scroll")
+                                    .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
+                                        for i in 0..self.items.len() {
+                                            let selected = i == self.selected_index;
+                                            let (name, status_label, status_color) = {
+                                                let it = &self.items[i];
+                                                let sub = it
+                                                    .draft
+                                                    .as_ref()
+                                                    .map(|d| format!("{} · {}", d.name, d.company))
+                                                    .filter(|s| s.trim() != "·")
+                                                    .unwrap_or_else(|| it.file_name.clone());
+                                                (
+                                                    sub,
+                                                    it.status.label_ko().to_string(),
+                                                    it.status.color(p),
+                                                )
+                                            };
+                                            let fill = if selected {
+                                                p.important_bg
+                                            } else {
+                                                p.surface_elevated
+                                            };
+                                            let stroke = if selected {
+                                                Stroke::new(1.5_f32, p.accent_navy)
+                                            } else {
+                                                Stroke::new(1.0_f32, p.border)
+                                            };
+                                            let resp = egui::Frame::new()
+                                                .fill(fill)
+                                                .stroke(stroke)
+                                                .corner_radius(CornerRadius::same(6))
+                                                .inner_margin(Margin::symmetric(10, 7))
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{:02}. {name}",
+                                                                i + 1
+                                                            ))
+                                                            .family(bold_family())
+                                                            .size(12.0)
+                                                            .color(p.text_primary),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                ui.label(
+                                                                    RichText::new(status_label)
+                                                                        .size(10.5)
+                                                                        .color(status_color),
+                                                                );
+                                                            },
+                                                        );
+                                                    });
+                                                })
+                                                .response
+                                                .interact(egui::Sense::click());
+                                            if resp.clicked() {
+                                                self.selected_index = i;
+                                            }
+                                            ui.add_space(4.0);
+                                        }
+                                    });
+                            },
+                        );
+
+                        ui.separator();
+
+                        // Right sequential review editor (large readable preview + expanded fields)
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, body_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ScrollArea::vertical()
+                                    .id_salt("batch_review_scroll")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new(format!("{:02}. {name}", idx + 1))
-                                                    .family(bold_family())
-                                                    .size(12.0)
-                                                    .color(p.text_primary),
+                                                RichText::new(format!(
+                                                    "[{:02}/{:02}] {item_file}",
+                                                    idx + 1,
+                                                    self.items.len()
+                                                ))
+                                                .family(bold_family())
+                                                .size(13.5)
+                                                .color(p.text_primary),
                                             );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new(status_label)
-                                                            .size(10.5)
-                                                            .color(status_color),
+                                            if let Some(ref d) = self.items[idx].draft {
+                                                if d.front_image.is_some() || d.back_image.is_some()
+                                                {
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui
+                                                                .small_button("큰 창으로 확대 보기")
+                                                                .clicked()
+                                                            {
+                                                                action =
+                                                                    BatchAction::PreviewImage {
+                                                                        title: item_file.clone(),
+                                                                        front: d
+                                                                            .front_image
+                                                                            .clone()
+                                                                            .map(Box::new),
+                                                                        back: d
+                                                                            .back_image
+                                                                            .clone()
+                                                                            .map(Box::new),
+                                                                        side: CardSide::Front,
+                                                                    };
+                                                            }
+                                                        },
                                                     );
-                                                },
-                                            );
+                                                }
+                                            }
                                         });
-                                    })
-                                    .response
-                                    .interact(egui::Sense::click());
-                                if resp.clicked() {
-                                    self.selected_index = idx;
-                                }
-                                ui.add_space(4.0);
-                            }
-                        });
-
-                    // Right sequential review editor
-                    let ui = &mut cols[1];
-                    let idx = self.selected_index.min(self.items.len() - 1);
-                    let job_id = self.job_id;
-                    let item_file = self.items[idx].file_name.clone();
-                    let item_status = self.items[idx].status.clone();
-
-                    ScrollArea::vertical()
-                        .id_salt("batch_review_scroll")
-                        .max_height(430.0)
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "[{:02}/{:02}] {item_file}",
-                                    idx + 1,
-                                    self.items.len()
-                                ))
-                                .family(bold_family())
-                                .size(13.5)
-                                .color(p.text_primary),
-                            );
-                            if let BatchItemStatus::Failed(ref err) = item_status {
-                                ui.add_space(8.0);
-                                ui.label(RichText::new(err).color(p.danger));
-                                return;
-                            }
-
-                            let Some(draft) = self.items[idx].draft.as_mut() else {
-                                ui.add_space(16.0);
-                                ui.label(
-                                    RichText::new(match item_status {
-                                        BatchItemStatus::Extracting => {
-                                            "OCR 및 이미지 추출을 수행하는 중입니다..."
+                                        if let BatchItemStatus::Failed(ref err) = item_status {
+                                            ui.add_space(8.0);
+                                            ui.label(RichText::new(err).color(p.danger));
+                                            return;
                                         }
-                                        _ => "추출 대기 중입니다.",
-                                    })
-                                    .color(p.text_muted),
-                                );
-                                return;
-                            };
 
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                if let Some(ref front) = draft.front_image {
-                                    let key = format!("batch::{job_id}::{idx}::front");
-                                    let tex = textures
-                                        .get(&key)
-                                        .unwrap_or_else(|| textures.put_image(ctx, &key, front));
-                                    ui.add(
-                                        egui::Image::new(&tex)
-                                            .max_size(egui::vec2(260.0, 145.0))
-                                            .corner_radius(CornerRadius::same(6)),
-                                    );
-                                }
-                                if let Some(ref back) = draft.back_image {
-                                    let bkey = format!("batch::{job_id}::{idx}::back");
-                                    let btex = textures
-                                        .get(&bkey)
-                                        .unwrap_or_else(|| textures.put_image(ctx, &bkey, back));
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("뒷면 첨부됨")
-                                                .size(10.5)
-                                                .color(p.success),
-                                        );
-                                        ui.add(
-                                            egui::Image::new(&btex)
-                                                .max_size(egui::vec2(130.0, 78.0))
-                                                .corner_radius(CornerRadius::same(4)),
-                                        );
-                                    });
-                                }
-                                if let Some(ref logo) = draft.extracted_logo {
-                                    let key = format!("batch::{job_id}::{idx}::logo");
-                                    let tex = textures
-                                        .get(&key)
-                                        .unwrap_or_else(|| textures.put_image(ctx, &key, logo));
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("추출 로고")
-                                                .size(10.5)
+                                        let Some(draft) = self.items[idx].draft.as_mut() else {
+                                            ui.add_space(16.0);
+                                            ui.label(
+                                                RichText::new(match item_status {
+                                                    BatchItemStatus::Extracting => {
+                                                        "OCR 및 이미지 추출을 수행하는 중입니다..."
+                                                    }
+                                                    _ => "추출 대기 중입니다.",
+                                                })
                                                 .color(p.text_muted),
-                                        );
-                                        ui.add(
-                                            egui::Image::new(&tex)
-                                                .max_size(egui::vec2(120.0, 72.0))
-                                                .corner_radius(CornerRadius::same(4)),
-                                        );
+                                            );
+                                            return;
+                                        };
+
+                                        ui.add_space(6.0);
+                                        let preview_w = (ui.available_width() - 12.0).max(280.0);
+                                        if let Some(ref front) = draft.front_image {
+                                            let key = format!("batch::{job_id}::{idx}::front");
+                                            let tex = textures.get(&key).unwrap_or_else(|| {
+                                                textures.put_image(ctx, &key, front)
+                                            });
+                                            let resp = ui.add(
+                                                egui::Image::new(&tex)
+                                                    .max_size(egui::vec2(preview_w, 340.0))
+                                                    .corner_radius(CornerRadius::same(8))
+                                                    .sense(egui::Sense::click()),
+                                            );
+                                            if resp
+                                                .on_hover_text("클릭하면 큰 창으로 확대합니다")
+                                                .clicked()
+                                            {
+                                                action = BatchAction::PreviewImage {
+                                                    title: item_file.clone(),
+                                                    front: draft.front_image.clone().map(Box::new),
+                                                    back: draft.back_image.clone().map(Box::new),
+                                                    side: CardSide::Front,
+                                                };
+                                            }
+                                        }
+                                        if draft.back_image.is_some()
+                                            || draft.extracted_logo.is_some()
+                                        {
+                                            ui.add_space(6.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                if let Some(ref back) = draft.back_image {
+                                                    let bkey =
+                                                        format!("batch::{job_id}::{idx}::back");
+                                                    let btex =
+                                                        textures.get(&bkey).unwrap_or_else(|| {
+                                                            textures.put_image(ctx, &bkey, back)
+                                                        });
+                                                    ui.vertical(|ui| {
+                                                        ui.label(
+                                                            RichText::new("뒷면 원본")
+                                                                .size(10.5)
+                                                                .color(p.success),
+                                                        );
+                                                        let resp = ui.add(
+                                                            egui::Image::new(&btex)
+                                                                .max_size(egui::vec2(
+                                                                    preview_w.min(480.0),
+                                                                    240.0,
+                                                                ))
+                                                                .corner_radius(CornerRadius::same(
+                                                                    6,
+                                                                ))
+                                                                .sense(egui::Sense::click()),
+                                                        );
+                                                        if resp.clicked() {
+                                                            action = BatchAction::PreviewImage {
+                                                                title: item_file.clone(),
+                                                                front: draft
+                                                                    .front_image
+                                                                    .clone()
+                                                                    .map(Box::new),
+                                                                back: draft
+                                                                    .back_image
+                                                                    .clone()
+                                                                    .map(Box::new),
+                                                                side: CardSide::Back,
+                                                            };
+                                                        }
+                                                    });
+                                                }
+                                                if let Some(ref logo) = draft.extracted_logo {
+                                                    let key =
+                                                        format!("batch::{job_id}::{idx}::logo");
+                                                    let tex =
+                                                        textures.get(&key).unwrap_or_else(|| {
+                                                            textures.put_image(ctx, &key, logo)
+                                                        });
+                                                    ui.vertical(|ui| {
+                                                        ui.label(
+                                                            RichText::new("추출 로고")
+                                                                .size(10.5)
+                                                                .color(p.text_muted),
+                                                        );
+                                                        ui.add(
+                                                            egui::Image::new(&tex)
+                                                                .max_size(egui::vec2(140.0, 84.0))
+                                                                .corner_radius(CornerRadius::same(
+                                                                    4,
+                                                                )),
+                                                        );
+                                                    });
+                                                }
+                                            });
+                                        }
+
+                                        ui.add_space(10.0);
+                                        let field_w = (ui.available_width() - 115.0).max(200.0);
+                                        egui::Grid::new("batch_edit_grid")
+                                            .num_columns(2)
+                                            .spacing([10.0, 6.0])
+                                            .show(ui, |ui| {
+                                                edit_row(ui, "성명", &mut draft.name, field_w);
+                                                edit_row(
+                                                    ui,
+                                                    "한자 성명",
+                                                    &mut draft.name_hanja,
+                                                    field_w,
+                                                );
+                                                edit_row(
+                                                    ui,
+                                                    "영문 성명",
+                                                    &mut draft.name_sub,
+                                                    field_w,
+                                                );
+                                                edit_row(
+                                                    ui,
+                                                    "회사/기관명",
+                                                    &mut draft.company,
+                                                    field_w,
+                                                );
+                                                edit_row(
+                                                    ui,
+                                                    "부서명",
+                                                    &mut draft.department,
+                                                    field_w,
+                                                );
+                                                edit_row(ui, "직책", &mut draft.title, field_w);
+                                                if draft.mobiles.is_empty() {
+                                                    draft.mobiles.push(String::new());
+                                                }
+                                                edit_row(
+                                                    ui,
+                                                    "휴대폰",
+                                                    &mut draft.mobiles[0],
+                                                    field_w,
+                                                );
+                                                if draft.phones.is_empty() {
+                                                    draft.phones.push(String::new());
+                                                }
+                                                edit_row(
+                                                    ui,
+                                                    "유선전화",
+                                                    &mut draft.phones[0],
+                                                    field_w,
+                                                );
+                                                if draft.direct_phones.is_empty() {
+                                                    draft.direct_phones.push(String::new());
+                                                }
+                                                edit_row(
+                                                    ui,
+                                                    "직통전화",
+                                                    &mut draft.direct_phones[0],
+                                                    field_w,
+                                                );
+                                                if draft.faxes.is_empty() {
+                                                    draft.faxes.push(String::new());
+                                                }
+                                                edit_row(ui, "팩스", &mut draft.faxes[0], field_w);
+                                                if draft.emails.is_empty() {
+                                                    draft.emails.push(String::new());
+                                                }
+                                                edit_row(
+                                                    ui,
+                                                    "이메일",
+                                                    &mut draft.emails[0],
+                                                    field_w,
+                                                );
+                                                edit_row(
+                                                    ui,
+                                                    "우편번호",
+                                                    &mut draft.postal_code,
+                                                    field_w,
+                                                );
+                                                if draft.addresses.is_empty() {
+                                                    draft.addresses.push(String::new());
+                                                }
+                                                edit_row(
+                                                    ui,
+                                                    "주소",
+                                                    &mut draft.addresses[0],
+                                                    field_w,
+                                                );
+                                                if draft.websites.is_empty() {
+                                                    draft.websites.push(String::new());
+                                                }
+                                                edit_row(
+                                                    ui,
+                                                    "웹사이트",
+                                                    &mut draft.websites[0],
+                                                    field_w,
+                                                );
+                                                edit_row(
+                                                    ui,
+                                                    "슬로건",
+                                                    &mut draft.slogan,
+                                                    field_w,
+                                                );
+                                            });
+                                        if !draft.credentials.is_empty()
+                                            || !draft.secondary_affiliations.is_empty()
+                                            || !draft.sns_links.is_empty()
+                                            || !draft.business_areas.is_empty()
+                                            || !draft.career_history.is_empty()
+                                            || !draft.certifications.is_empty()
+                                        {
+                                            ui.add_space(6.0);
+                                            egui::Frame::new()
+                                                .fill(p.surface_elevated)
+                                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .inner_margin(Margin::symmetric(10, 6))
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(ui.available_width());
+                                                    if !draft.credentials.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "학위·자격: {}",
+                                                                draft.credentials.join(", ")
+                                                            ))
+                                                            .size(11.5),
+                                                        );
+                                                    }
+                                                    if !draft.secondary_affiliations.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "겸임소속: {}",
+                                                                draft
+                                                                    .secondary_affiliations
+                                                                    .join(" / ")
+                                                            ))
+                                                            .size(11.5),
+                                                        );
+                                                    }
+                                                    if !draft.sns_links.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "SNS/채널: {}",
+                                                                draft.sns_links.join(", ")
+                                                            ))
+                                                            .size(11.5),
+                                                        );
+                                                    }
+                                                    if !draft.business_areas.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "주요업무: {}",
+                                                                draft.business_areas.join(", ")
+                                                            ))
+                                                            .size(11.5),
+                                                        );
+                                                    }
+                                                    if !draft.career_history.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "주요경력: {}건 추출됨 (저장 후 편집에서 상세 확인)",
+                                                                draft.career_history.len()
+                                                            ))
+                                                            .size(11.5),
+                                                        );
+                                                    }
+                                                    if !draft.certifications.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "인증·지정: {}",
+                                                                draft.certifications.join(", ")
+                                                            ))
+                                                            .size(11.5),
+                                                        );
+                                                    }
+                                                });
+                                        }
                                     });
-                                }
-                            });
+                            },
+                        );
+                    },
+                );
 
-                            ui.add_space(8.0);
-                            egui::Grid::new("batch_edit_grid")
-                                .num_columns(2)
-                                .spacing([10.0, 6.0])
-                                .show(ui, |ui| {
-                                    edit_row(ui, "성명", &mut draft.name);
-                                    edit_row(ui, "회사명", &mut draft.company);
-                                    edit_row(ui, "부서명", &mut draft.department);
-                                    edit_row(ui, "직책", &mut draft.title);
-                                    if draft.mobiles.is_empty() {
-                                        draft.mobiles.push(String::new());
-                                    }
-                                    edit_row(ui, "휴대폰", &mut draft.mobiles[0]);
-                                    if draft.emails.is_empty() {
-                                        draft.emails.push(String::new());
-                                    }
-                                    edit_row(ui, "이메일", &mut draft.emails[0]);
-                                    if draft.addresses.is_empty() {
-                                        draft.addresses.push(String::new());
-                                    }
-                                    edit_row(ui, "주소", &mut draft.addresses[0]);
-                                });
-                        });
-
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(idx > 0, egui::Button::new("◀ 이전"))
-                            .clicked()
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(idx > 0, egui::Button::new("◀ 이전"))
+                        .clicked()
+                    {
+                        self.selected_index = idx.saturating_sub(1);
+                    }
+                    let can_rotate = self.extracting_index.is_none()
+                        && self.items[idx]
+                            .draft
+                            .as_ref()
+                            .and_then(|d| d.front_image.as_ref())
+                            .is_some();
+                    if ui
+                        .add_enabled(can_rotate, egui::Button::new("↻ 90° 회전 후 재추출"))
+                        .on_hover_text("방향이 돌아간 명함을 90° 시계방향 회전하고 다시 OCR 추출합니다")
+                        .clicked()
+                    {
+                        if let Some(front) = self.items[idx]
+                            .draft
+                            .as_ref()
+                            .and_then(|d| d.front_image.clone())
                         {
-                            self.selected_index = idx.saturating_sub(1);
+                            let rotated = rotate_90(&front, 1);
+                            self.items[idx].source_image = Some(rotated.clone());
+                            self.items[idx].status = BatchItemStatus::Extracting;
+                            self.extracting_index = Some(idx);
+                            action = BatchAction::RotateAndReextract {
+                                job_id: self.job_id,
+                                index: idx,
+                                image: Box::new(rotated),
+                            };
                         }
-                        let can_rotate = self.extracting_index.is_none()
-                            && self.items[idx]
-                                .draft
-                                .as_ref()
-                                .and_then(|d| d.front_image.as_ref())
-                                .is_some();
-                        if ui
-                            .add_enabled(can_rotate, egui::Button::new("↻ 90° 회전 후 재추출"))
-                            .on_hover_text("방향이 돌아간 명함을 90° 시계방향 회전하고 다시 OCR 추출합니다")
-                            .clicked()
+                    }
+                    let can_skip = self.items[idx].status == BatchItemStatus::Ready;
+                    if ui
+                        .add_enabled(can_skip, egui::Button::new("뒷면 사진 추가..."))
+                        .on_hover_text("이 명함의 뒷면 원본 이미지를 함께 저장합니다")
+                        .clicked()
+                    {
+                        if let Some(back_img) =
+                            crate::form_modal::pick_image_file("명함 뒷면 이미지/PDF 선택")
                         {
-                            if let Some(front) = self.items[idx]
-                                .draft
-                                .as_ref()
-                                .and_then(|d| d.front_image.clone())
-                            {
-                                let rotated = rotate_90(&front, 1);
-                                self.items[idx].source_image = Some(rotated.clone());
-                                self.items[idx].status = BatchItemStatus::Extracting;
-                                self.extracting_index = Some(idx);
-                                action = BatchAction::RotateAndReextract {
-                                    job_id: self.job_id,
-                                    index: idx,
-                                    image: Box::new(rotated),
-                                };
+                            if let Some(ref mut d) = self.items[idx].draft {
+                                d.back_image = Some(back_img);
+                                d.back_image_dirty = true;
+                                textures.remove(&format!("batch::{job_id}::{idx}::back"));
                             }
                         }
-                        let can_skip = self.items[idx].status == BatchItemStatus::Ready;
-                        if ui
-                            .add_enabled(can_skip, egui::Button::new("뒷면 사진 추가..."))
-                            .on_hover_text("이 명함의 뒷면 원본 이미지를 함께 저장합니다")
-                            .clicked()
-                        {
-                            if let Some(back_img) =
-                                crate::form_modal::pick_image_file("명함 뒷면 이미지 선택")
-                            {
-                                if let Some(ref mut d) = self.items[idx].draft {
-                                    d.back_image = Some(back_img);
-                                    textures.remove(&format!("batch::{job_id}::{idx}::back"));
-                                }
-                            }
+                    }
+                    if ui
+                        .add_enabled(can_skip, egui::Button::new("건너뛰기"))
+                        .clicked()
+                    {
+                        self.items[idx].status = BatchItemStatus::Skipped;
+                        self.move_to_next_ready(idx);
+                    }
+                    let can_save =
+                        matches!(
+                            self.items[idx].status,
+                            BatchItemStatus::Ready | BatchItemStatus::Skipped
+                        ) && self.items[idx].draft.as_ref().is_some_and(|d| d.is_valid());
+                    let save_next = egui::Button::new(
+                        RichText::new("저장 후 다음 ▶")
+                            .family(bold_family())
+                            .color(Color32::WHITE),
+                    )
+                    .fill(p.accent_navy);
+                    if ui.add_enabled(can_save, save_next).clicked() {
+                        if let Some(d) = self.items[idx].draft.clone() {
+                            action = BatchAction::SaveSingle {
+                                index: idx,
+                                draft: Box::new(d),
+                            };
                         }
-                        if ui
-                            .add_enabled(can_skip, egui::Button::new("건너뛰기"))
-                            .clicked()
-                        {
-                            self.items[idx].status = BatchItemStatus::Skipped;
-                            self.move_to_next_ready(idx);
-                        }
-                        let can_save =
-                            matches!(
-                                self.items[idx].status,
-                                BatchItemStatus::Ready | BatchItemStatus::Skipped
-                            ) && self.items[idx].draft.as_ref().is_some_and(|d| d.is_valid());
-                        let save_next = egui::Button::new(
-                            RichText::new("저장 후 다음 ▶")
-                                .family(bold_family())
-                                .color(Color32::WHITE),
-                        )
-                        .fill(p.accent_navy);
-                        if ui.add_enabled(can_save, save_next).clicked() {
-                            if let Some(d) = self.items[idx].draft.clone() {
-                                action = BatchAction::SaveSingle {
-                                    index: idx,
-                                    draft: Box::new(d),
-                                };
-                            }
-                        }
-                    });
+                    }
                 });
             });
 
@@ -873,9 +1158,9 @@ impl BatchModalState {
     }
 }
 
-fn edit_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
+fn edit_row(ui: &mut egui::Ui, label: &str, value: &mut String, width: f32) {
     ui.label(RichText::new(label).family(bold_family()).size(12.0));
-    ui.add(egui::TextEdit::singleline(value).desired_width(340.0));
+    ui.add(egui::TextEdit::singleline(value).desired_width(width));
     ui.end_row();
 }
 
@@ -900,7 +1185,7 @@ fn is_supported_image(path: &Path) -> bool {
         .map(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "pdf"
             )
         })
         .unwrap_or(false)

@@ -64,20 +64,40 @@ pub fn card_choseong_blob(card: &BusinessCard) -> String {
         extract_choseong(&p.company),
         extract_choseong(&p.department),
         extract_choseong(&p.title),
+        extract_choseong(&p.slogan),
     ];
+    for item in p
+        .credentials
+        .iter()
+        .chain(p.secondary_affiliations.iter())
+        .chain(p.business_areas.iter())
+        .chain(p.career_history.iter())
+        .chain(p.certifications.iter())
+    {
+        parts.push(extract_choseong(item));
+    }
     for memo in card.active_memos() {
         parts.push(extract_choseong(&memo.content));
     }
     parts.join(" ")
 }
 
-/// Produces a space-separated string of all normalized phone digits across mobiles, phones, and faxes.
+/// Produces a space-separated string of all normalized phone digits across mobiles, phones, direct phones, and faxes.
 pub fn card_phone_digits_blob(card: &BusinessCard) -> String {
     let p = &card.profile;
+    let fp = p.foreign_profile.as_ref();
     p.mobiles
         .iter()
         .chain(p.phones.iter())
+        .chain(p.direct_phones.iter())
         .chain(p.faxes.iter())
+        .chain(fp.into_iter().flat_map(|f| {
+            f.mobiles
+                .iter()
+                .chain(f.phones.iter())
+                .chain(f.direct_phones.iter())
+                .chain(f.faxes.iter())
+        }))
         .map(|s| normalize_phone_digits(s))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()

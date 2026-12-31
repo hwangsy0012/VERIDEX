@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::warn;
 use veridex_core::{
-    classify_hex_family, recommended_text_color, BackgroundType, ContactProfile, VisualTheme,
+    classify_hex_family, recommended_text_color, BackgroundType, ContactProfile, ExtraField,
+    ForeignProfile, VisualTheme,
 };
 
 use crate::assets::{crop_norm_rect, detect_and_extract_assets};
@@ -28,28 +29,47 @@ const MAX_RETRY_ATTEMPTS: usize = 3;
 
 const EXTRACTION_PROMPT: &str = r##"Analyze this business card image carefully and return STRICT JSON only (no markdown fences).
 Rules:
-- Transcribe printed text EXACTLY as visible, including stylized, brush calligraphy, low-contrast, or gradient-background Korean/English text.
+- Transcribe ALL printed text EXACTLY as visible, including stylized, brush calligraphy, low-contrast, vertical, or gradient-background Korean/English text. Do NOT drop any printed item.
 - Do NOT fabricate or guess digits/letters clipped off at the scan edge; transcribe only what is visibly printed.
-- If a Korean name also shows Hanja or English subtitle on the card, put the Hangul name in "name" and the Hanja/English subtitle in "name_sub".
-- Classify company/organization (including municipalities, ministries, provinces, public agencies, institutes, universities, corporations) into "company", division/team/office into "department", and rank/role/degree into "title".
-- Put 010/011/01x/+82-10 numbers in "mobiles", office/landline numbers in "phones", fax numbers in "faxes". Keep original formatting clean with hyphens.
+- Put Hangul name in "name", Hanja name (without parentheses) in "name_hanja", and English/Romanized subtitle in "name_sub".
+- Extract academic degrees, professional licenses, and certifications tied to the person into "credentials" (e.g., "공학박사", "이학박사", "변호사", "공인회계사", "세무사", "기술사", "건축사", "창업지도사", "Ph.D.", "FRM", "CVS").
+- Classify primary organization (including provinces, cities, ministries, public agencies, institutes, universities, corporations) into "company", division/team/office into "department", and primary rank/position into "title".
+- Put concurrent/secondary affiliations, dual roles, or external committee positions into "secondary_affiliations".
+- Put 010/011/01x/+82-10 numbers in "mobiles", main/office/representative numbers in "phones", direct/extension numbers explicitly labeled 직통/직)/D./Direct in "direct_phones", and fax numbers in "faxes". Keep helpful labels when multiple offices exist (e.g., "서울본사 02-...", "대표 054-...").
+- Extract 5-digit Korean postal code into "postal_code" when printed. Keep all distinct addresses (본사, 지사, 공장, 연구소, 서울사무소, English address) in "addresses" with their labels if shown.
+- Put main websites in "websites" and social/media channels (YouTube, Shorts, Facebook, Instagram, LinkedIn, KakaoTalk, blog, QR-linked URLs) in "sns_links".
+- Extract printed business/clinical/service areas into "business_areas", career/previous/committee history bullets into "career_history", organization certification/award marks (ISO 9001/14001/45001/37001, 여성기업, UNESCO 등) into "certifications", and organization slogans/mottos into "slogan".
+- Put any remaining labeled printed info into "extra_fields" as {"label": "...", "value": "..."}.
+- If the SAME card face also prints a substantial bilingual/English version of name/company/department/title/address, populate "foreign_profile" (otherwise null).
 - Carefully verify email addresses and website URLs character-by-character (distinguish l/1/i and o/0).
 - Bounding boxes use [ymin, xmin, ymax, xmax] normalized in 0..1000 integers. Set logo_bbox or portrait_bbox to null if absent.
 
 Schema:
 {
   "name": "",
+  "name_hanja": "",
   "name_sub": "",
+  "credentials": [],
   "company": "",
   "company_sub": "",
   "department": "",
   "title": "",
+  "secondary_affiliations": [],
   "mobiles": [],
   "phones": [],
+  "direct_phones": [],
   "faxes": [],
   "emails": [],
+  "postal_code": "",
   "addresses": [],
   "websites": [],
+  "sns_links": [],
+  "business_areas": [],
+  "career_history": [],
+  "certifications": [],
+  "slogan": "",
+  "extra_fields": [],
+  "foreign_profile": null,
   "raw_ocr_text": "",
   "logo_bbox": null,
   "portrait_bbox": null,
@@ -63,15 +83,16 @@ Schema:
 fn build_sheet_prompt(max_cards: usize) -> String {
     format!(
         r##"Detect EVERY distinct business card visible on this flatbed scan sheet (up to {max_cards} cards).
-Include white-on-white cards with faint borders, rounded-corner cards, tilted cards, 90-degree rotated cards, and cards partially clipped at the left/bottom/right scan edge. Ignore empty scanner margins, faint dust, or tiny smudges.
+Include white-on-white cards with faint borders, rounded-corner cards, tilted cards, vertically oriented / 90-degree rotated cards, and cards partially clipped at the scan edge. Ignore empty scanner margins, faint dust, or tiny smudges.
 
 For EACH detected card, return:
 - "card_bbox": [ymin, xmin, ymax, xmax] in 0..1000 integers on the FULL scan sheet image.
-- "rotation_deg": 0, 90, 180, or 270 (clockwise degrees needed to rotate that card upright for reading).
+- "rotation_deg": 0, 90, 180, or 270 (clockwise degrees needed to rotate that card so its printed text reads upright left-to-right horizontally; e.g., if text runs bottom-to-top, rotation_deg is 90; if top-to-bottom, 270).
 - "logo_bbox" and "portrait_bbox": [ymin, xmin, ymax, xmax] in 0..1000 integers relative to that UPRIGHT individual card (or null if absent).
-- Transcribe all visible Korean/English text EXACTLY (including calligraphy names). Do NOT fabricate digits/text cut off at the scan edge.
-- Put Hangul name in "name" and Hanja/English subtitle in "name_sub" when present.
-- Separate "company", "department", "title", "mobiles", "phones", "faxes", "emails", "addresses", "websites".
+- Transcribe ALL visible Korean/Hanja/English text EXACTLY (including calligraphy names, degrees, certifications, career bullets, business/clinical areas, SNS handles, and slogans). Do NOT fabricate digits/text cut off at the scan edge.
+- Put Hangul name in "name", Hanja name (without parentheses) in "name_hanja", English subtitle in "name_sub".
+- Populate ALL relevant fields: "credentials", "company", "company_sub", "department", "title", "secondary_affiliations", "mobiles", "phones", "direct_phones", "faxes", "emails", "postal_code", "addresses", "websites", "sns_links", "business_areas", "career_history", "certifications", "slogan", "extra_fields" (each item MUST be an object {{"label": "...", "value": "..."}}), and optional "foreign_profile" (only if substantial bilingual fields appear on this card face, else null).
+- Include empty arrays/strings where a field is absent, matching the valid JSON schema below.
 
 Return STRICT JSON only (no markdown fences) matching:
 {{
@@ -80,17 +101,29 @@ Return STRICT JSON only (no markdown fences) matching:
       "card_bbox": [0, 0, 100, 100],
       "rotation_deg": 0,
       "name": "",
+      "name_hanja": "",
       "name_sub": "",
+      "credentials": [],
       "company": "",
       "company_sub": "",
       "department": "",
       "title": "",
+      "secondary_affiliations": [],
       "mobiles": [],
       "phones": [],
+      "direct_phones": [],
       "faxes": [],
       "emails": [],
+      "postal_code": "",
       "addresses": [],
       "websites": [],
+      "sns_links": [],
+      "business_areas": [],
+      "career_history": [],
+      "certifications": [],
+      "slogan": "",
+      "extra_fields": [{{"label": "", "value": ""}}],
+      "foreign_profile": null,
       "raw_ocr_text": "",
       "logo_bbox": null,
       "portrait_bbox": null,
@@ -105,21 +138,101 @@ Return STRICT JSON only (no markdown fences) matching:
     )
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum AiExtraFieldPayload {
+    Object {
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        value: String,
+    },
+    Text(String),
+}
+
+impl AiExtraFieldPayload {
+    fn into_extra_field(self) -> Option<ExtraField> {
+        match self {
+            Self::Object { label, value } => {
+                let l = label.trim().to_string();
+                let v = value.trim().to_string();
+                (!l.is_empty() || !v.is_empty()).then_some(ExtraField { label: l, value: v })
+            }
+            Self::Text(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    let l = k.trim().to_string();
+                    let val = v.trim().to_string();
+                    if !l.is_empty() && !val.is_empty() && l.chars().count() <= 18 {
+                        return Some(ExtraField {
+                            label: l,
+                            value: val,
+                        });
+                    }
+                }
+                Some(ExtraField {
+                    label: "기타".to_string(),
+                    value: trimmed.to_string(),
+                })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct AiForeignProfilePayload {
+    language_hint: String,
+    name: String,
+    credentials: Vec<String>,
+    company: String,
+    department: String,
+    title: String,
+    secondary_affiliations: Vec<String>,
+    mobiles: Vec<String>,
+    phones: Vec<String>,
+    direct_phones: Vec<String>,
+    faxes: Vec<String>,
+    emails: Vec<String>,
+    postal_code: String,
+    addresses: Vec<String>,
+    websites: Vec<String>,
+    sns_links: Vec<String>,
+    business_areas: Vec<String>,
+    career_history: Vec<String>,
+    slogan: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct AiExtractionPayload {
     name: String,
+    name_hanja: String,
     name_sub: String,
+    credentials: Vec<String>,
     company: String,
     company_sub: String,
     department: String,
     title: String,
+    secondary_affiliations: Vec<String>,
     mobiles: Vec<String>,
     phones: Vec<String>,
+    direct_phones: Vec<String>,
     faxes: Vec<String>,
     emails: Vec<String>,
+    postal_code: String,
     addresses: Vec<String>,
     websites: Vec<String>,
+    sns_links: Vec<String>,
+    business_areas: Vec<String>,
+    career_history: Vec<String>,
+    certifications: Vec<String>,
+    slogan: String,
+    extra_fields: Vec<AiExtraFieldPayload>,
+    foreign_profile: Option<AiForeignProfilePayload>,
     raw_ocr_text: String,
     logo_bbox: Option<[f32; 4]>,
     portrait_bbox: Option<[f32; 4]>,
@@ -275,7 +388,7 @@ pub fn build_gemini_sheet_request_body(image_base64: &str, max_cards: usize) -> 
         "generationConfig": {
             "temperature": 0.1,
             "responseMimeType": "application/json",
-            "maxOutputTokens": 32768,
+            "maxOutputTokens": 49152,
             "thinkingConfig": {
                 "thinkingBudget": 2048
             }
@@ -369,22 +482,76 @@ fn payload_to_extraction_result(
 
     let visual_assets = detect_and_extract_assets(rectified, &text_rects, logo_bbox, portrait_bbox);
 
+    let clean_vec = |items: Vec<String>| -> Vec<String> {
+        items
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+
+    let foreign_profile = payload.foreign_profile.and_then(|fp| {
+        let converted = ForeignProfile {
+            language_hint: if fp.language_hint.trim().is_empty() {
+                "EN/Foreign".to_string()
+            } else {
+                fp.language_hint.trim().to_string()
+            },
+            name: fp.name.trim().to_string(),
+            credentials: clean_vec(fp.credentials),
+            company: fp.company.trim().to_string(),
+            department: fp.department.trim().to_string(),
+            title: fp.title.trim().to_string(),
+            secondary_affiliations: clean_vec(fp.secondary_affiliations),
+            mobiles: clean_vec(fp.mobiles),
+            phones: clean_vec(fp.phones),
+            direct_phones: clean_vec(fp.direct_phones),
+            faxes: clean_vec(fp.faxes),
+            emails: clean_vec(fp.emails),
+            postal_code: fp.postal_code.trim().to_string(),
+            addresses: clean_vec(fp.addresses),
+            websites: clean_vec(fp.websites),
+            sns_links: clean_vec(fp.sns_links),
+            business_areas: clean_vec(fp.business_areas),
+            career_history: clean_vec(fp.career_history),
+            slogan: fp.slogan.trim().to_string(),
+            raw_ocr_text: String::new(),
+        };
+        (!converted.is_empty()).then_some(converted)
+    });
+
+    let extra_fields: Vec<ExtraField> = payload
+        .extra_fields
+        .into_iter()
+        .filter_map(AiExtraFieldPayload::into_extra_field)
+        .collect();
+
     let profile = ContactProfile {
         name: payload.name.trim().to_string(),
+        name_hanja: payload.name_hanja.trim().to_string(),
         name_sub: payload.name_sub.trim().to_string(),
+        credentials: clean_vec(payload.credentials),
         company: payload.company.trim().to_string(),
         company_sub: payload.company_sub.trim().to_string(),
         department: payload.department.trim().to_string(),
         title: payload.title.trim().to_string(),
-        mobiles: payload.mobiles,
-        phones: payload.phones,
-        faxes: payload.faxes,
-        emails: payload.emails,
-        addresses: payload.addresses,
-        websites: payload.websites,
-        extra_fields: Vec::new(),
+        secondary_affiliations: clean_vec(payload.secondary_affiliations),
+        mobiles: clean_vec(payload.mobiles),
+        phones: clean_vec(payload.phones),
+        direct_phones: clean_vec(payload.direct_phones),
+        faxes: clean_vec(payload.faxes),
+        emails: clean_vec(payload.emails),
+        postal_code: payload.postal_code.trim().to_string(),
+        addresses: clean_vec(payload.addresses),
+        websites: clean_vec(payload.websites),
+        sns_links: clean_vec(payload.sns_links),
+        business_areas: clean_vec(payload.business_areas),
+        career_history: clean_vec(payload.career_history),
+        certifications: clean_vec(payload.certifications),
+        slogan: payload.slogan.trim().to_string(),
+        extra_fields,
         raw_ocr_text: payload.raw_ocr_text,
-        foreign_profile: None,
+        foreign_profile,
     };
 
     let _ = VisualTheme::default();
@@ -813,6 +980,63 @@ mod tests {
     }
 
     #[test]
+    fn parses_expanded_ai_card_fields() {
+        let art = generate_sample_artwork(0);
+        let raw = r##"{
+  "name": "홍길동",
+  "name_hanja": "洪吉童",
+  "name_sub": "Gil-dong Hong",
+  "credentials": ["공학박사", "기술사"],
+  "company": "샘플기술원",
+  "department": "전략본부",
+  "title": "본부장",
+  "secondary_affiliations": ["한국산학협회 자문위원"],
+  "mobiles": ["010-1234-5678"],
+  "phones": ["02-100-2000"],
+  "direct_phones": ["02-100-2001"],
+  "postal_code": "06234",
+  "addresses": ["서울특별시 강남구 테헤란로 1"],
+  "websites": ["https://example.org"],
+  "sns_links": ["https://instagram.com/sample"],
+  "business_areas": ["시스템 컨설팅", "데이터 분석"],
+  "career_history": ["(전) OO연구원 책임연구원"],
+  "certifications": ["ISO 9001"],
+  "slogan": "미래를 여는 기술",
+  "extra_fields": [
+    {"label": "QR", "value": "https://example.org/qr"},
+    "대표번호: 1588-0000",
+    "기타 안내 문구"
+  ],
+  "foreign_profile": {
+    "language_hint": "EN",
+    "name": "Gil-dong Hong",
+    "company": "Sample Institute",
+    "credentials": ["Ph.D."]
+  }
+}"##;
+        let res = parse_ai_json_into_result(&art.original, raw).unwrap();
+        let p = &res.profile;
+        assert_eq!(p.name_hanja, "洪吉童");
+        assert_eq!(p.credentials, vec!["공학박사", "기술사"]);
+        assert_eq!(p.secondary_affiliations, vec!["한국산학협회 자문위원"]);
+        assert_eq!(p.direct_phones, vec!["02-100-2001"]);
+        assert_eq!(p.postal_code, "06234");
+        assert_eq!(p.sns_links, vec!["https://instagram.com/sample"]);
+        assert_eq!(p.business_areas, vec!["시스템 컨설팅", "데이터 분석"]);
+        assert_eq!(p.career_history, vec!["(전) OO연구원 책임연구원"]);
+        assert_eq!(p.certifications, vec!["ISO 9001"]);
+        assert_eq!(p.slogan, "미래를 여는 기술");
+        assert_eq!(p.extra_fields.len(), 3);
+        assert_eq!(p.extra_fields[0].label, "QR");
+        assert_eq!(p.extra_fields[1].label, "대표번호");
+        assert_eq!(p.extra_fields[1].value, "1588-0000");
+        assert_eq!(p.extra_fields[2].label, "기타");
+        assert_eq!(p.extra_fields[2].value, "기타 안내 문구");
+        let fp = p.foreign_profile.as_ref().expect("foreign profile parsed");
+        assert_eq!(fp.credentials, vec!["Ph.D."]);
+    }
+
+    #[test]
     fn builds_valid_provider_payloads() {
         let g = build_gemini_request_body("ABCD");
         assert_eq!(
@@ -824,7 +1048,7 @@ mod tests {
             "image/jpeg"
         );
         let gs = build_gemini_sheet_request_body("ABCD", 12);
-        assert_eq!(gs["generationConfig"]["maxOutputTokens"], 32768);
+        assert_eq!(gs["generationConfig"]["maxOutputTokens"], 49152);
         assert_eq!(
             gs["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             2048

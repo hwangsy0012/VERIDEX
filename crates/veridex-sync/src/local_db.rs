@@ -213,11 +213,20 @@ impl LocalRepository {
             return Ok(());
         }
         let p = &card.profile;
+        let fp = p.foreign_profile.as_ref();
         let all_phones: Vec<&str> = p
             .mobiles
             .iter()
             .chain(p.phones.iter())
+            .chain(p.direct_phones.iter())
             .chain(p.faxes.iter())
+            .chain(fp.into_iter().flat_map(|f| {
+                f.mobiles
+                    .iter()
+                    .chain(f.phones.iter())
+                    .chain(f.direct_phones.iter())
+                    .chain(f.faxes.iter())
+            }))
             .map(String::as_str)
             .collect();
         let phones_joined = all_phones.join(" ");
@@ -231,23 +240,44 @@ impl LocalRepository {
             .map(|m| format!("{} {}", m.field_tag.label_ko(), m.content))
             .collect::<Vec<_>>()
             .join(" ");
-        let fp = p.foreign_profile.as_ref();
         let fp_name = fp.map(|f| f.name.as_str()).unwrap_or("");
         let fp_company = fp.map(|f| f.company.as_str()).unwrap_or("");
         let fp_dept = fp.map(|f| f.department.as_str()).unwrap_or("");
         let fp_title = fp.map(|f| f.title.as_str()).unwrap_or("");
+        let fp_cred = fp.map(|f| f.credentials.join(" ")).unwrap_or_default();
+        let fp_sec_aff = fp
+            .map(|f| f.secondary_affiliations.join(" "))
+            .unwrap_or_default();
+        let fp_postal = fp.map(|f| f.postal_code.as_str()).unwrap_or("");
         let fp_addr = fp.map(|f| f.addresses.join(" ")).unwrap_or_default();
+        let fp_web = fp.map(|f| f.websites.join(" ")).unwrap_or_default();
+        let fp_sns = fp.map(|f| f.sns_links.join(" ")).unwrap_or_default();
+        let fp_biz = fp.map(|f| f.business_areas.join(" ")).unwrap_or_default();
+        let fp_career = fp.map(|f| f.career_history.join(" ")).unwrap_or_default();
+        let fp_slogan = fp.map(|f| f.slogan.as_str()).unwrap_or("");
         let fp_raw = fp.map(|f| f.raw_ocr_text.as_str()).unwrap_or("");
-        let all_addr = if fp_addr.is_empty() {
+        let extra_blob = p
+            .extra_fields
+            .iter()
+            .map(|e| format!("{} {}", e.label, e.value))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let all_addr = format!(
+            "{} {} {fp_postal} {fp_addr}",
+            p.postal_code,
             p.addresses.join(" ")
-        } else {
-            format!("{} {fp_addr}", p.addresses.join(" "))
-        };
-        let all_raw = if fp_raw.is_empty() {
-            p.raw_ocr_text.clone()
-        } else {
-            format!("{} {fp_raw}", p.raw_ocr_text)
-        };
+        );
+        let all_web = format!(
+            "{} {} {fp_web} {fp_sns}",
+            p.websites.join(" "),
+            p.sns_links.join(" ")
+        );
+        let all_raw = format!(
+            "{} {} {} {extra_blob} {fp_biz} {fp_career} {fp_slogan} {fp_raw}",
+            p.raw_ocr_text,
+            p.business_areas.join(" "),
+            p.career_history.join(" ")
+        );
         conn.execute(
             r#"
             INSERT INTO cards_fts (
@@ -257,15 +287,33 @@ impl LocalRepository {
             "#,
             params![
                 card.id,
-                format!("{} {} {fp_name}", p.name, p.name_sub),
-                format!("{} {} {fp_company}", p.company, p.company_sub),
-                format!("{} {fp_dept}", p.department),
-                format!("{} {fp_title}", p.title),
+                format!("{} {} {} {fp_name}", p.name, p.name_hanja, p.name_sub),
+                format!(
+                    "{} {} {} {} {fp_company}",
+                    p.company,
+                    p.company_sub,
+                    p.slogan,
+                    p.certifications.join(" ")
+                ),
+                format!(
+                    "{} {} {fp_dept} {fp_sec_aff}",
+                    p.department,
+                    p.secondary_affiliations.join(" ")
+                ),
+                format!(
+                    "{} {} {fp_title} {fp_cred}",
+                    p.title,
+                    p.credentials.join(" ")
+                ),
                 phones_joined,
                 phones_digits,
-                p.emails.join(" "),
+                format!(
+                    "{} {}",
+                    p.emails.join(" "),
+                    fp.map(|f| f.emails.join(" ")).unwrap_or_default()
+                ),
                 all_addr,
-                p.websites.join(" "),
+                all_web,
                 memos_text,
                 all_raw,
             ],

@@ -1,6 +1,6 @@
 //! Executive tabbed Settings modal (Dual-Mode OCR, Google Drive Sync, Theme & Management).
 
-use egui::{Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 use veridex_vision::{AiProviderConfig, AiProviderKind, ExtractionMode};
 
@@ -117,11 +117,16 @@ impl SettingsModalState {
         let mut keep_open = true;
         let mut action = SettingsAction::None;
 
+        let (default_pos, default_size) = crate::theme::responsive_window_rect(ctx, 680.0, 580.0);
         egui::Window::new("VERIDEX 환경 설정")
+            .id(egui::Id::new("veridex_settings_modal"))
             .collapsible(false)
-            .resizable(false)
-            .default_width(600.0)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .resizable(true)
+            .movable(true)
+            .default_pos(default_pos)
+            .default_size(default_size)
+            .min_size([560.0, 440.0])
+            .constrain_to(ctx.screen_rect())
             .open(&mut keep_open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -136,17 +141,19 @@ impl SettingsModalState {
                 ui.separator();
                 ui.add_space(6.0);
 
-                match self.tab {
-                    SettingsTab::Extraction => {
-                        action = self.render_extraction_tab(ui, p);
-                    }
-                    SettingsTab::CloudSync => {
-                        action = self.render_cloud_tab(ui, p);
-                    }
-                    SettingsTab::Appearance => {
-                        action = self.render_appearance_tab(ui, theme_mode, p);
-                    }
-                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.tab {
+                        SettingsTab::Extraction => {
+                            action = self.render_extraction_tab(ui, p);
+                        }
+                        SettingsTab::CloudSync => {
+                            action = self.render_cloud_tab(ui, p);
+                        }
+                        SettingsTab::Appearance => {
+                            action = self.render_appearance_tab(ui, theme_mode, p);
+                        }
+                    });
             });
 
         if !keep_open {

@@ -66,15 +66,23 @@ pub struct ExtraField {
 pub struct ForeignProfile {
     pub language_hint: String,
     pub name: String,
+    pub credentials: Vec<String>,
     pub company: String,
     pub department: String,
     pub title: String,
+    pub secondary_affiliations: Vec<String>,
     pub mobiles: Vec<String>,
     pub phones: Vec<String>,
+    pub direct_phones: Vec<String>,
     pub faxes: Vec<String>,
     pub emails: Vec<String>,
+    pub postal_code: String,
     pub addresses: Vec<String>,
     pub websites: Vec<String>,
+    pub sns_links: Vec<String>,
+    pub business_areas: Vec<String>,
+    pub career_history: Vec<String>,
+    pub slogan: String,
     pub raw_ocr_text: String,
 }
 
@@ -84,12 +92,23 @@ impl ForeignProfile {
             && self.company.trim().is_empty()
             && self.department.trim().is_empty()
             && self.title.trim().is_empty()
+            && self.postal_code.trim().is_empty()
+            && self.slogan.trim().is_empty()
+            && self.credentials.iter().all(|s| s.trim().is_empty())
+            && self
+                .secondary_affiliations
+                .iter()
+                .all(|s| s.trim().is_empty())
             && self.mobiles.iter().all(|s| s.trim().is_empty())
             && self.phones.iter().all(|s| s.trim().is_empty())
+            && self.direct_phones.iter().all(|s| s.trim().is_empty())
             && self.faxes.iter().all(|s| s.trim().is_empty())
             && self.emails.iter().all(|s| s.trim().is_empty())
             && self.addresses.iter().all(|s| s.trim().is_empty())
             && self.websites.iter().all(|s| s.trim().is_empty())
+            && self.sns_links.iter().all(|s| s.trim().is_empty())
+            && self.business_areas.iter().all(|s| s.trim().is_empty())
+            && self.career_history.iter().all(|s| s.trim().is_empty())
     }
 
     pub fn role_summary(&self) -> String {
@@ -125,6 +144,7 @@ impl ForeignProfile {
             } else {
                 p.name_sub.trim().to_string()
             },
+            credentials: p.credentials.clone(),
             company: if !p.company.trim().is_empty() {
                 p.company.trim().to_string()
             } else {
@@ -132,12 +152,19 @@ impl ForeignProfile {
             },
             department: p.department.trim().to_string(),
             title: p.title.trim().to_string(),
+            secondary_affiliations: p.secondary_affiliations.clone(),
             mobiles: p.mobiles.clone(),
             phones: p.phones.clone(),
+            direct_phones: p.direct_phones.clone(),
             faxes: p.faxes.clone(),
             emails: p.emails.clone(),
+            postal_code: p.postal_code.trim().to_string(),
             addresses: p.addresses.clone(),
             websites: p.websites.clone(),
+            sns_links: p.sns_links.clone(),
+            business_areas: p.business_areas.clone(),
+            career_history: p.career_history.clone(),
+            slogan: p.slogan.trim().to_string(),
             raw_ocr_text: p.raw_ocr_text.trim().to_string(),
         }
     }
@@ -148,17 +175,27 @@ impl ForeignProfile {
 #[serde(default)]
 pub struct ContactProfile {
     pub name: String,
+    pub name_hanja: String,
     pub name_sub: String,
+    pub credentials: Vec<String>,
     pub company: String,
     pub company_sub: String,
     pub department: String,
     pub title: String,
+    pub secondary_affiliations: Vec<String>,
     pub mobiles: Vec<String>,
     pub phones: Vec<String>,
+    pub direct_phones: Vec<String>,
     pub faxes: Vec<String>,
     pub emails: Vec<String>,
+    pub postal_code: String,
     pub addresses: Vec<String>,
     pub websites: Vec<String>,
+    pub sns_links: Vec<String>,
+    pub business_areas: Vec<String>,
+    pub career_history: Vec<String>,
+    pub certifications: Vec<String>,
+    pub slogan: String,
     pub extra_fields: Vec<ExtraField>,
     pub raw_ocr_text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +233,7 @@ impl ContactProfile {
     pub fn primary_phone(&self) -> Option<&str> {
         self.mobiles
             .first()
+            .or_else(|| self.direct_phones.first())
             .or_else(|| self.phones.first())
             .map(|s| s.as_str())
     }
@@ -737,5 +775,66 @@ mod tests {
             MemoFieldTag::from_korean_or_key("특이사항"),
             MemoFieldTag::Custom("특이사항".into())
         );
+    }
+
+    #[test]
+    fn expanded_fields_roundtrip_and_backward_compat_with_v121() {
+        let mut card = BusinessCard::new(ContactProfile {
+            name: "홍길동".into(),
+            name_hanja: "洪吉童".into(),
+            name_sub: "Gil-dong Hong".into(),
+            credentials: vec!["공학박사".into(), "기술사".into()],
+            company: "(주)베리덱스".into(),
+            department: "전략기획실".into(),
+            title: "실장".into(),
+            secondary_affiliations: vec!["한국산학협회 자문위원".into()],
+            mobiles: vec!["010-1234-5678".into()],
+            phones: vec!["02-123-4567".into()],
+            direct_phones: vec!["02-123-4568".into()],
+            postal_code: "06234".into(),
+            addresses: vec!["서울특별시 강남구 테헤란로 1".into()],
+            websites: vec!["https://example.com".into()],
+            sns_links: vec!["https://instagram.com/example".into()],
+            business_areas: vec!["시스템 설계".into(), "컨설팅".into()],
+            career_history: vec!["(전) OO연구원 책임연구원".into()],
+            certifications: vec!["ISO 9001".into()],
+            slogan: "미래를 여는 혁신".into(),
+            ..Default::default()
+        });
+        card.profile.foreign_profile = Some(ForeignProfile {
+            language_hint: "EN".into(),
+            name: "Gil-dong Hong".into(),
+            credentials: vec!["Ph.D.".into()],
+            company: "VERIDEX Co., Ltd.".into(),
+            direct_phones: vec!["+82-2-123-4568".into()],
+            postal_code: "06234".into(),
+            sns_links: vec!["https://linkedin.com/in/example".into()],
+            slogan: "Innovating the Future".into(),
+            ..Default::default()
+        });
+
+        let json = serde_json::to_string(&card).unwrap();
+        let back: BusinessCard = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.profile, card.profile);
+
+        // Older v1.2.1 JSON missing all new keys deserializes cleanly
+        let legacy_json = serde_json::json!({
+            "schema_version": 1,
+            "id": "legacy-id",
+            "revision": 2,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "profile": {
+                "name": "홍길동",
+                "company": "기존회사",
+                "mobiles": ["010-0000-0000"]
+            }
+        });
+        let legacy_card: BusinessCard = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy_card.profile.name, "홍길동");
+        assert!(legacy_card.profile.name_hanja.is_empty());
+        assert!(legacy_card.profile.credentials.is_empty());
+        assert!(legacy_card.profile.direct_phones.is_empty());
+        assert!(legacy_card.profile.career_history.is_empty());
     }
 }
