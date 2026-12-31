@@ -12,7 +12,9 @@ use veridex_sync::LocalRepository;
 
 use crate::async_bus::{AsyncBus, BackgroundCommand, BackgroundEvent};
 use crate::fonts::{bold_family, configure_korean_fonts, extrabold_family};
-use crate::form_modal::{pick_image_file, CardFormDraft};
+use crate::form_modal::{
+    pick_image_file, render_extra_fields_editor, render_multi_field, CardFormDraft,
+};
 use crate::samples::build_sample_cards;
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
 use crate::textures::{card_asset_key, encode_png, TextureCache};
@@ -314,10 +316,36 @@ impl VeridexApp {
 
     fn open_draft_with_image(&mut self, img: image::DynamicImage, notice: &str) {
         self.textures.remove("draft::front");
-        let mut draft = self.form_draft.take().unwrap_or_default();
+        let mut draft = self.form_draft.take().unwrap_or_else(CardFormDraft::blank);
         draft.front_image = Some(img);
         self.form_draft = Some(draft);
         self.toasts.push(ToastKind::Success, notice);
+    }
+
+    fn copy_text(&mut self, label: &str, text: &str) {
+        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text.to_string())) {
+            Ok(_) => self
+                .toasts
+                .push(ToastKind::Success, format!("{label} 복사됨: {text}")),
+            Err(err) => self
+                .toasts
+                .push(ToastKind::Error, format!("클립보드 복사 실패: {err}")),
+        }
+    }
+
+    fn open_url(&mut self, raw_url: &str) {
+        let url = if raw_url.starts_with("http://")
+            || raw_url.starts_with("https://")
+            || raw_url.starts_with("mailto:")
+        {
+            raw_url.to_string()
+        } else {
+            format!("https://{raw_url}")
+        };
+        if let Err(err) = open::that(&url) {
+            self.toasts
+                .push(ToastKind::Error, format!("링크 열기 실패: {err}"));
+        }
     }
 
     fn open_original_viewer(&mut self, card: &BusinessCard) {
@@ -424,7 +452,7 @@ impl VeridexApp {
                         .on_hover_text("새 명함 사진과 인적사항을 등록합니다")
                         .clicked()
                     {
-                        self.form_draft = Some(CardFormDraft::default());
+                        self.form_draft = Some(CardFormDraft::blank());
                     }
 
                     ui.label(RichText::new(APP_SUBTITLE).size(11.5).color(p.text_muted));
@@ -831,35 +859,174 @@ impl VeridexApp {
                                 ui.separator();
                                 ui.add_space(8.0);
 
+                                let mut copy_req: Option<(String, String)> = None;
+                                let mut open_req: Option<String> = None;
+
+                                let render_action_row =
+                                    |ui: &mut egui::Ui,
+                                     label: &str,
+                                     val: &str,
+                                     can_open: bool,
+                                     is_email: bool,
+                                     copy_req: &mut Option<(String, String)>,
+                                     open_req: &mut Option<String>| {
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                [88.0, 20.0],
+                                                egui::Label::new(
+                                                    RichText::new(label)
+                                                        .family(bold_family())
+                                                        .size(12.5)
+                                                        .color(p.text_muted),
+                                                ),
+                                            );
+                                            ui.label(
+                                                RichText::new(val)
+                                                    .size(13.0)
+                                                    .color(p.text_primary),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .small_button("복사")
+                                                        .on_hover_text("클립보드에 복사")
+                                                        .clicked()
+                                                    {
+                                                        *copy_req = Some((
+                                                            label.to_string(),
+                                                            val.to_string(),
+                                                        ));
+                                                    }
+                                                    if can_open
+                                                        && ui
+                                                            .small_button("열기")
+                                                            .on_hover_text("브라우저/메일로 열기")
+                                                            .clicked()
+                                                    {
+                                                        let target = if is_email {
+                                                            format!("mailto:{val}")
+                                                        } else {
+                                                            val.to_string()
+                                                        };
+                                                        *open_req = Some(target);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    };
+
+                                render_action_row(
+                                    ui,
+                                    "회사명",
+                                    card.profile.display_company(),
+                                    false,
+                                    false,
+                                    &mut copy_req,
+                                    &mut open_req,
+                                );
                                 let role = card.profile.role_summary();
-                                let rows: Vec<(&str, String)> = vec![
-                                    ("회사명", card.profile.display_company().to_string()),
-                                    ("부서/직책", role),
-                                    ("휴대폰", card.profile.mobiles.join(", ")),
-                                    ("유선전화", card.profile.phones.join(", ")),
-                                    ("팩스", card.profile.faxes.join(", ")),
-                                    ("이메일", card.profile.emails.join(", ")),
-                                    ("주소", card.profile.addresses.join(", ")),
-                                    ("웹사이트", card.profile.websites.join(", ")),
-                                ];
-                                for (label, value) in rows {
-                                    if value.is_empty() {
-                                        continue;
+                                if !role.is_empty() {
+                                    render_action_row(
+                                        ui,
+                                        "부서/직책",
+                                        &role,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                    );
+                                }
+                                for m in &card.profile.mobiles {
+                                    render_action_row(
+                                        ui,
+                                        "휴대폰",
+                                        m,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                    );
+                                }
+                                for ph in &card.profile.phones {
+                                    render_action_row(
+                                        ui,
+                                        "유선전화",
+                                        ph,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                    );
+                                }
+                                for fx in &card.profile.faxes {
+                                    render_action_row(
+                                        ui,
+                                        "팩스",
+                                        fx,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                    );
+                                }
+                                for em in &card.profile.emails {
+                                    render_action_row(
+                                        ui,
+                                        "이메일",
+                                        em,
+                                        true,
+                                        true,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                    );
+                                }
+                                for addr in &card.profile.addresses {
+                                    render_action_row(
+                                        ui,
+                                        "주소",
+                                        addr,
+                                        false,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                    );
+                                }
+                                for web in &card.profile.websites {
+                                    render_action_row(
+                                        ui,
+                                        "웹사이트",
+                                        web,
+                                        true,
+                                        false,
+                                        &mut copy_req,
+                                        &mut open_req,
+                                    );
+                                }
+                                for extra in &card.profile.extra_fields {
+                                    if !extra.value.trim().is_empty() {
+                                        let lbl = if extra.label.trim().is_empty() {
+                                            "기타"
+                                        } else {
+                                            extra.label.trim()
+                                        };
+                                        render_action_row(
+                                            ui,
+                                            lbl,
+                                            &extra.value,
+                                            extra.value.starts_with("http"),
+                                            false,
+                                            &mut copy_req,
+                                            &mut open_req,
+                                        );
                                     }
-                                    ui.horizontal(|ui| {
-                                        ui.add_sized(
-                                            [88.0, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(label)
-                                                    .family(bold_family())
-                                                    .size(12.5)
-                                                    .color(p.text_muted),
-                                            ),
-                                        );
-                                        ui.label(
-                                            RichText::new(value).size(13.0).color(p.text_primary),
-                                        );
-                                    });
+                                }
+
+                                if let Some((lbl, txt)) = copy_req {
+                                    self.copy_text(&lbl, &txt);
+                                }
+                                if let Some(url) = open_req {
+                                    self.open_url(&url);
                                 }
 
                                 // Thumbnail preview of stored original card if available
@@ -1038,43 +1205,56 @@ impl VeridexApp {
                             );
                             form_row(ui, "부서명", &mut draft.department, "AI솔루션본부");
                             form_row(ui, "직책/직급", &mut draft.title, "수석연구원");
-                            form_multiline(
-                                ui,
-                                "휴대폰 (줄바꿈 구분)",
-                                &mut draft.mobiles_text,
-                                "010-1234-5678",
-                            );
-                            form_multiline(
-                                ui,
-                                "유선전화 (줄바꿈 구분)",
-                                &mut draft.phones_text,
-                                "02-987-6543",
-                            );
-                            form_multiline(
-                                ui,
-                                "팩스 (줄바꿈 구분)",
-                                &mut draft.faxes_text,
-                                "02-987-6544",
-                            );
-                            form_multiline(
-                                ui,
-                                "이메일 (줄바꿈 구분)",
-                                &mut draft.emails_text,
-                                "user@company.com",
-                            );
-                            form_multiline(
-                                ui,
-                                "주소",
-                                &mut draft.addresses_text,
-                                "서울특별시 강남구 테헤란로 123",
-                            );
-                            form_multiline(
-                                ui,
-                                "웹사이트",
-                                &mut draft.websites_text,
-                                "https://www.company.com",
-                            );
                         });
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    render_multi_field(ui, "휴대폰", &mut draft.mobiles, "010-1234-5678", p);
+                    ui.add_space(6.0);
+                    render_multi_field(ui, "유선전화", &mut draft.phones, "02-987-6543", p);
+                    ui.add_space(6.0);
+                    render_multi_field(ui, "팩스", &mut draft.faxes, "02-987-6544", p);
+                    ui.add_space(6.0);
+                    render_multi_field(ui, "이메일", &mut draft.emails, "user@company.com", p);
+                    ui.add_space(6.0);
+                    render_multi_field(
+                        ui,
+                        "주소",
+                        &mut draft.addresses,
+                        "서울특별시 강남구 테헤란로 123",
+                        p,
+                    );
+                    ui.add_space(6.0);
+                    render_multi_field(
+                        ui,
+                        "웹사이트",
+                        &mut draft.websites,
+                        "https://www.company.com",
+                        p,
+                    );
+                    ui.add_space(6.0);
+                    render_extra_fields_editor(ui, &mut draft.extra_fields, p);
+
+                    let warnings = draft.validation_warnings();
+                    if !warnings.is_empty() {
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(p.important_bg)
+                            .stroke(Stroke::new(1.0_f32, p.important_border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                for w in warnings {
+                                    ui.label(
+                                        RichText::new(format!("⚠ {w}"))
+                                            .size(11.5)
+                                            .color(p.important_border),
+                                    );
+                                }
+                            });
+                    }
 
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
@@ -1187,17 +1367,6 @@ fn form_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.add(
         egui::TextEdit::singleline(value)
             .hint_text(hint)
-            .desired_width(400.0),
-    );
-    ui.end_row();
-}
-
-fn form_multiline(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
-    ui.label(RichText::new(label).family(bold_family()).size(12.5));
-    ui.add(
-        egui::TextEdit::multiline(value)
-            .hint_text(hint)
-            .desired_rows(2)
             .desired_width(400.0),
     );
     ui.end_row();

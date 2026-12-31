@@ -1,7 +1,11 @@
-//! Draft state and dialog widgets for creating and editing business cards.
+//! Dynamic multi-value contact form draft, validation, and OS file picker helpers.
 
+use egui::{Color32, RichText};
 use image::DynamicImage;
-use veridex_core::{BusinessCard, ContactProfile, VisualTheme};
+use veridex_core::{BusinessCard, ContactProfile, ExtraField, VisualTheme};
+
+use crate::fonts::bold_family;
+use crate::theme::Palette;
 
 /// Editable form draft backing both new-card registration and existing-card editing.
 #[derive(Clone, Default)]
@@ -14,12 +18,13 @@ pub struct CardFormDraft {
     pub company_sub: String,
     pub department: String,
     pub title: String,
-    pub mobiles_text: String,
-    pub phones_text: String,
-    pub faxes_text: String,
-    pub emails_text: String,
-    pub addresses_text: String,
-    pub websites_text: String,
+    pub mobiles: Vec<String>,
+    pub phones: Vec<String>,
+    pub faxes: Vec<String>,
+    pub emails: Vec<String>,
+    pub addresses: Vec<String>,
+    pub websites: Vec<String>,
+    pub extra_fields: Vec<ExtraField>,
     pub raw_ocr_text: String,
     pub front_image: Option<DynamicImage>,
     pub back_image: Option<DynamicImage>,
@@ -27,6 +32,14 @@ pub struct CardFormDraft {
 }
 
 impl CardFormDraft {
+    pub fn blank() -> Self {
+        Self {
+            mobiles: vec![String::new()],
+            emails: vec![String::new()],
+            ..Default::default()
+        }
+    }
+
     pub fn from_card(card: &BusinessCard) -> Self {
         Self {
             editing_id: Some(card.id.clone()),
@@ -36,12 +49,13 @@ impl CardFormDraft {
             company_sub: card.profile.company_sub.clone(),
             department: card.profile.department.clone(),
             title: card.profile.title.clone(),
-            mobiles_text: card.profile.mobiles.join("\n"),
-            phones_text: card.profile.phones.join("\n"),
-            faxes_text: card.profile.faxes.join("\n"),
-            emails_text: card.profile.emails.join("\n"),
-            addresses_text: card.profile.addresses.join("\n"),
-            websites_text: card.profile.websites.join("\n"),
+            mobiles: ensure_nonempty(card.profile.mobiles.clone()),
+            phones: card.profile.phones.clone(),
+            faxes: card.profile.faxes.clone(),
+            emails: ensure_nonempty(card.profile.emails.clone()),
+            addresses: card.profile.addresses.clone(),
+            websites: card.profile.websites.clone(),
+            extra_fields: card.profile.extra_fields.clone(),
             raw_ocr_text: card.profile.raw_ocr_text.clone(),
             front_image: None,
             back_image: None,
@@ -57,13 +71,21 @@ impl CardFormDraft {
             company_sub: self.company_sub.trim().to_string(),
             department: self.department.trim().to_string(),
             title: self.title.trim().to_string(),
-            mobiles: split_lines(&self.mobiles_text),
-            phones: split_lines(&self.phones_text),
-            faxes: split_lines(&self.faxes_text),
-            emails: split_lines(&self.emails_text),
-            addresses: split_lines(&self.addresses_text),
-            websites: split_lines(&self.websites_text),
-            extra_fields: Vec::new(),
+            mobiles: clean_list(&self.mobiles),
+            phones: clean_list(&self.phones),
+            faxes: clean_list(&self.faxes),
+            emails: clean_list(&self.emails),
+            addresses: clean_list(&self.addresses),
+            websites: clean_list(&self.websites),
+            extra_fields: self
+                .extra_fields
+                .iter()
+                .filter(|f| !f.label.trim().is_empty() || !f.value.trim().is_empty())
+                .map(|f| ExtraField {
+                    label: f.label.trim().to_string(),
+                    value: f.value.trim().to_string(),
+                })
+                .collect(),
             raw_ocr_text: self.raw_ocr_text.trim().to_string(),
         }
     }
@@ -71,14 +93,135 @@ impl CardFormDraft {
     pub fn is_valid(&self) -> bool {
         !self.name.trim().is_empty() || !self.company.trim().is_empty()
     }
+
+    /// Returns human-readable validation hints for malformed email fields.
+    pub fn validation_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if !self.is_valid() {
+            warnings.push("성명 또는 회사명 중 하나 이상 입력해야 합니다.".into());
+        }
+        for email in clean_list(&self.emails) {
+            if !is_plausible_email(&email) {
+                warnings.push(format!("이메일 형식 확인 필요: {email}"));
+            }
+        }
+        warnings
+    }
 }
 
-fn split_lines(raw: &str) -> Vec<String> {
-    raw.lines()
-        .map(str::trim)
+fn ensure_nonempty(mut list: Vec<String>) -> Vec<String> {
+    if list.is_empty() {
+        list.push(String::new());
+    }
+    list
+}
+
+fn clean_list(list: &[String]) -> Vec<String> {
+    list.iter()
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
         .collect()
+}
+
+pub fn is_plausible_email(email: &str) -> bool {
+    let trimmed = email.trim();
+    if let Some((local, domain)) = trimmed.split_once('@') {
+        !local.is_empty()
+            && !domain.is_empty()
+            && domain.contains('.')
+            && !trimmed.contains(char::is_whitespace)
+    } else {
+        false
+    }
+}
+
+/// Renders a dynamic multi-value string list editor with add/remove buttons.
+pub fn render_multi_field(
+    ui: &mut egui::Ui,
+    label: &str,
+    values: &mut Vec<String>,
+    hint: &str,
+    p: Palette,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).family(bold_family()).size(12.5));
+        if ui
+            .small_button("+ 추가")
+            .on_hover_text(format!("{label} 항목을 하나 더 추가합니다"))
+            .clicked()
+        {
+            values.push(String::new());
+        }
+    });
+    let mut remove_idx = None;
+    for (idx, val) in values.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(val)
+                    .hint_text(hint)
+                    .desired_width(370.0),
+            );
+            if ui
+                .small_button(RichText::new("×").color(p.danger))
+                .on_hover_text("항목 제거")
+                .clicked()
+            {
+                remove_idx = Some(idx);
+            }
+        });
+    }
+    if let Some(idx) = remove_idx {
+        values.remove(idx);
+    }
+    if values.is_empty() {
+        ui.label(
+            RichText::new("(없음 — [+ 추가]로 입력)")
+                .size(11.0)
+                .color(p.text_muted),
+        );
+    }
+}
+
+/// Renders a dynamic custom key/value contact field editor.
+pub fn render_extra_fields_editor(ui: &mut egui::Ui, fields: &mut Vec<ExtraField>, p: Palette) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("기타 연락처/SNS")
+                .family(bold_family())
+                .size(12.5),
+        );
+        if ui.small_button("+ 항목 추가").clicked() {
+            fields.push(ExtraField::default());
+        }
+    });
+    let mut remove_idx = None;
+    for (idx, field) in fields.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut field.label)
+                    .hint_text("구분 (예: LinkedIn)")
+                    .desired_width(130.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut field.value)
+                    .hint_text("ID 또는 URL")
+                    .desired_width(232.0),
+            );
+            if ui
+                .small_button(RichText::new("×").color(p.danger))
+                .on_hover_text("항목 제거")
+                .clicked()
+            {
+                remove_idx = Some(idx);
+            }
+        });
+    }
+    if let Some(idx) = remove_idx {
+        fields.remove(idx);
+    }
+    if fields.iter().any(|f| !f.label.trim().is_empty()) {
+        let _ = Color32::TRANSPARENT;
+    }
 }
 
 /// Opens a native OS file picker for business card images.
@@ -88,4 +231,17 @@ pub fn pick_image_file(title: &str) -> Option<DynamicImage> {
         .add_filter("이미지 파일", &["png", "jpg", "jpeg", "webp", "bmp"])
         .pick_file()?;
     image::open(path).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_email_plausibility() {
+        assert!(is_plausible_email("gildong@technovation.co.kr"));
+        assert!(!is_plausible_email("missing-at.com"));
+        assert!(!is_plausible_email("user@nodot"));
+        assert!(!is_plausible_email("bad space@example.com"));
+    }
 }

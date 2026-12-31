@@ -3,6 +3,12 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.1.2] - 2026-12-31
+### Added
+- Dynamic add/remove rows for phones, mobiles, faxes, emails, addresses, websites, and custom `extra_fields` (LinkedIn/SNS) in registration and edit forms.
+- One-click `[복사]` clipboard copy on every contact field row and `[열기]` action for websites and email links (`open`).
+- Inline form validation warnings (empty name/company, malformed email check with unit tests).
+
 ## [0.1.1] - 2026-12-31
 ### Added
 - Drag-and-drop image import directly onto the VERIDEX window with translucent drop overlay.
