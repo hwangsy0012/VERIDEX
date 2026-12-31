@@ -1001,12 +1001,18 @@ impl VeridexApp {
                             let key = card_asset_key(&card.id, f);
                             self.textures.get_or_load_path(ctx, &key, &path)
                         });
+                        let bg_tex = card.assets.background.as_deref().and_then(|f| {
+                            let path = self.repo.asset_path(&card.id, f)?;
+                            let key = card_asset_key(&card.id, f);
+                            self.textures.get_or_load_path(ctx, &key, &path)
+                        });
 
                         render_executive_card_header(
                             ui,
                             &card,
                             logo_tex.as_ref(),
                             portrait_tex.as_ref(),
+                            bg_tex.as_ref(),
                             p,
                         );
 

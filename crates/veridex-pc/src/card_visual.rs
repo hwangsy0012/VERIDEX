@@ -1,7 +1,11 @@
-//! Executive business card visual renderer with mandatory dual `[Logo Image] + [Company Text]` output.
+//! Executive business card visual renderer with GPU rounded-mesh backgrounds
+//! and mandatory dual `[Logo Image] + [Company Text]` output.
 
-use egui::{Color32, CornerRadius, Margin, RichText, Stroke, TextureHandle, Vec2};
-use veridex_core::{is_dark_hex, parse_hex_rgb, BusinessCard};
+use egui::epaint::{Mesh, Vertex};
+use egui::{
+    Color32, CornerRadius, Margin, Pos2, RichText, Shape, Stroke, TextureHandle, TextureId, Vec2,
+};
+use veridex_core::{is_dark_hex, parse_hex_rgb, BackgroundType, BusinessCard};
 
 use crate::fonts::{bold_family, extrabold_family};
 use crate::theme::Palette;
@@ -10,6 +14,154 @@ pub fn hex_to_color32(hex: &str, fallback: Color32) -> Color32 {
     parse_hex_rgb(hex)
         .map(|(r, g, b)| Color32::from_rgb(r, g, b))
         .unwrap_or(fallback)
+}
+
+/// Computes perimeter points of a rounded rectangle in clockwise order.
+fn rounded_rect_points(rect: egui::Rect, radius: f32, segs: usize) -> Vec<Pos2> {
+    let r = radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5)
+        .max(0.0);
+    if r <= 0.5 {
+        return vec![
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ];
+    }
+
+    let corners = [
+        (
+            Pos2::new(rect.right() - r, rect.top() + r),
+            -std::f32::consts::FRAC_PI_2,
+            0.0,
+        ),
+        (
+            Pos2::new(rect.right() - r, rect.bottom() - r),
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            Pos2::new(rect.left() + r, rect.bottom() - r),
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+        (
+            Pos2::new(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
+        ),
+    ];
+
+    let mut pts = Vec::with_capacity(corners.len() * (segs + 1));
+    for (center, a0, a1) in corners {
+        for i in 0..=segs {
+            let t = i as f32 / segs as f32;
+            let angle = a0 + (a1 - a0) * t;
+            pts.push(Pos2::new(
+                center.x + angle.cos() * r,
+                center.y + angle.sin() * r,
+            ));
+        }
+    }
+    pts
+}
+
+/// Builds a GPU triangle-fan UV mesh clipping a texture cleanly inside a rounded rectangle.
+pub fn build_rounded_image_shape(
+    rect: egui::Rect,
+    radius: f32,
+    texture_id: TextureId,
+    tint: Color32,
+) -> Shape {
+    let perimeter = rounded_rect_points(rect, radius, 8);
+    let mut mesh = Mesh::with_texture(texture_id);
+    let w = rect.width().max(1.0);
+    let h = rect.height().max(1.0);
+
+    let to_uv = |p: Pos2| -> Pos2 {
+        Pos2::new(
+            ((p.x - rect.left()) / w).clamp(0.0, 1.0),
+            ((p.y - rect.top()) / h).clamp(0.0, 1.0),
+        )
+    };
+
+    let center = rect.center();
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: to_uv(center),
+        color: tint,
+    });
+    for p in &perimeter {
+        mesh.vertices.push(Vertex {
+            pos: *p,
+            uv: to_uv(*p),
+            color: tint,
+        });
+    }
+    let n = perimeter.len() as u32;
+    for i in 0..n {
+        let next = (i + 1) % n;
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + next]);
+    }
+    Shape::mesh(mesh)
+}
+
+/// Builds a smooth GPU vertex-colored directional linear gradient inside a rounded rectangle.
+pub fn build_rounded_gradient_shape(
+    rect: egui::Rect,
+    radius: f32,
+    color_a: Color32,
+    color_b: Color32,
+    angle_deg: f32,
+) -> Shape {
+    let perimeter = rounded_rect_points(rect, radius, 8);
+    let mut mesh = Mesh::default();
+    let rad = angle_deg.to_radians();
+    let dir = Vec2::new(rad.cos(), rad.sin());
+    let center = rect.center();
+    let half_span = (rect.width() * dir.x.abs() + rect.height() * dir.y.abs()) * 0.5;
+    let inv_span = if half_span > 1.0 {
+        1.0 / (2.0 * half_span)
+    } else {
+        1.0
+    };
+
+    let sample_color = |p: Pos2| -> Color32 {
+        let proj = (p.x - center.x) * dir.x + (p.y - center.y) * dir.y;
+        let t = (proj * inv_span + 0.5).clamp(0.0, 1.0);
+        lerp_color(color_a, color_b, t)
+    };
+
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: Pos2::ZERO,
+        color: sample_color(center),
+    });
+    for p in &perimeter {
+        mesh.vertices.push(Vertex {
+            pos: *p,
+            uv: Pos2::ZERO,
+            color: sample_color(*p),
+        });
+    }
+    let n = perimeter.len() as u32;
+    for i in 0..n {
+        let next = (i + 1) % n;
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + next]);
+    }
+    Shape::mesh(mesh)
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
 }
 
 /// Renders the compact logo image (or monogram badge) alongside the text company name.
@@ -68,23 +220,29 @@ pub fn render_dual_company_inline(
     });
 }
 
-/// Renders the rich executive card visual header displayed at the top of the detail view.
+/// Renders the rich executive card visual header with GPU rounded texture/gradient background.
 pub fn render_executive_card_header(
     ui: &mut egui::Ui,
     card: &BusinessCard,
     logo_tex: Option<&TextureHandle>,
     portrait_tex: Option<&TextureHandle>,
+    bg_tex: Option<&TextureHandle>,
     p: Palette,
 ) {
     let primary = hex_to_color32(&card.visual_theme.primary_color, p.accent_navy);
+    let secondary = hex_to_color32(&card.visual_theme.secondary_color, primary);
     let on_primary = hex_to_color32(&card.visual_theme.recommended_text_color, Color32::WHITE);
     let accent = hex_to_color32(&card.visual_theme.accent_color, p.accent_gold);
     let dark_bg = is_dark_hex(&card.visual_theme.primary_color);
+    let radius = 14.0_f32;
 
-    egui::Frame::new()
-        .fill(primary)
-        .stroke(Stroke::new(1.5_f32, accent))
-        .corner_radius(CornerRadius::same(14))
+    // Reserve painter slots behind foreground content for exact dynamic-height GPU backgrounds
+    let bg_idx = ui.painter().add(Shape::Noop);
+    let border_idx = ui.painter().add(Shape::Noop);
+
+    let frame_resp = egui::Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .corner_radius(CornerRadius::same(radius as u8))
         .inner_margin(Margin::same(26))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -93,12 +251,9 @@ pub fn render_executive_card_header(
             ui.horizontal(|ui| {
                 // Left side: Logo + Company Name + Person Name + Title
                 ui.vertical(|ui| {
-                    ui.set_min_width(
-                        (ui.available_width() - if portrait_tex.is_some() { 130.0 } else { 0.0 })
-                            .max(220.0),
-                    );
+                    let reserve_right = if portrait_tex.is_some() { 130.0 } else { 0.0 };
+                    ui.set_min_width((ui.available_width() - reserve_right).max(220.0));
 
-                    // Brand header: ALWAYS shows BOTH logo image and text company name
                     ui.horizontal(|ui| {
                         let logo_pad = if dark_bg {
                             Color32::from_rgba_unmultiplied(255, 255, 255, 36)
@@ -194,4 +349,38 @@ pub fn render_executive_card_header(
                 }
             });
         });
+
+    let card_rect = frame_resp.response.rect;
+    let bg_shape = match (card.visual_theme.background_type, bg_tex) {
+        (BackgroundType::Pattern | BackgroundType::Texture, Some(tex)) => {
+            build_rounded_image_shape(card_rect, radius, tex.id(), Color32::WHITE)
+        }
+        (BackgroundType::Gradient, _) => build_rounded_gradient_shape(
+            card_rect,
+            radius,
+            primary,
+            secondary,
+            card.visual_theme.gradient_angle_deg,
+        ),
+        (_, Some(tex)) if card.assets.background.is_some() => {
+            build_rounded_image_shape(card_rect, radius, tex.id(), Color32::WHITE)
+        }
+        _ => build_rounded_gradient_shape(
+            card_rect,
+            radius,
+            primary,
+            lerp_color(primary, secondary, 0.45),
+            card.visual_theme.gradient_angle_deg,
+        ),
+    };
+    ui.painter().set(bg_idx, bg_shape);
+    ui.painter().set(
+        border_idx,
+        Shape::rect_stroke(
+            card_rect,
+            CornerRadius::same(radius as u8),
+            Stroke::new(1.5_f32, accent),
+            egui::StrokeKind::Inside,
+        ),
+    );
 }

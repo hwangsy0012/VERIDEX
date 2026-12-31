@@ -3,6 +3,10 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [0.4.1] - 2026-12-31
+### Added
+- Custom GPU `egui::Mesh` triangle-fan renderers (`build_rounded_image_shape` and `build_rounded_gradient_shape`) in `card_visual.rs` rendering extracted `background.png` patterns/textures and directional gradients cleanly inside rounded card corners with zero layout jitter via `ShapeIdx` placeholders.
+
 ## [0.4.0] - 2026-12-31
 ### Added
 - Dedicated executive card visual header module (`card_visual.rs`) enforcing dual **`[Logo Image] + [Company Text]`** output across the visual card header, profile detail row, and master list items.
