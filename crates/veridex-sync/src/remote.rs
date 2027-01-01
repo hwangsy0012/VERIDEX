@@ -257,6 +257,7 @@ mod tests {
             content_hash: hash,
             name: card.profile.name.clone(),
             company: card.profile.company.clone(),
+            device_sync_flags: Default::default(),
         });
         backend.write_index(&idx).await.unwrap();
 

@@ -258,6 +258,7 @@ pub fn export_backup_zip(repo: &LocalRepository, path: &Path) -> Result<usize> {
             content_hash: hash,
             name: card.profile.name.clone(),
             company: card.profile.company.clone(),
+            device_sync_flags: card.device_sync_flags.clone(),
         });
     }
 

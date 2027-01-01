@@ -1,11 +1,10 @@
-//! Interactive visual crop, background re-extraction, and eyedropper color inspector.
+//! Interactive visual crop and eyedropper color inspector.
 
 use egui::{Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use image::DynamicImage;
 use veridex_core::{format_hex_rgb, parse_hex_rgb, BackgroundType, BusinessCard, VisualTheme};
 use veridex_vision::{
-    analyze_visual_theme, auto_rectify, crop_norm_rect, extract_background_texture,
-    make_transparent_logo, NormRect,
+    analyze_visual_theme, auto_rectify, crop_norm_rect, make_transparent_logo, NormRect,
 };
 
 use crate::fonts::bold_family;
@@ -36,7 +35,6 @@ pub struct CropInspectorState {
     pub original: DynamicImage,
     pub logo: Option<DynamicImage>,
     pub portrait: Option<DynamicImage>,
-    pub background: DynamicImage,
     pub logo_bbox: Option<NormRect>,
     pub portrait_bbox: Option<NormRect>,
     pub theme: VisualTheme,
@@ -50,7 +48,6 @@ pub struct CropApplyPayload {
     pub original: DynamicImage,
     pub logo: Option<DynamicImage>,
     pub portrait: Option<DynamicImage>,
-    pub background: DynamicImage,
     pub logo_bbox: Option<NormRect>,
     pub portrait_bbox: Option<NormRect>,
     pub theme: VisualTheme,
@@ -68,7 +65,6 @@ impl CropInspectorState {
         original: DynamicImage,
         logo: Option<DynamicImage>,
         portrait: Option<DynamicImage>,
-        background: Option<DynamicImage>,
     ) -> Self {
         let logo_bbox = card.assets.crop_regions.logo_bbox.map(NormRect::from_bbox);
         let portrait_bbox = card
@@ -76,16 +72,6 @@ impl CropInspectorState {
             .crop_regions
             .portrait_bbox
             .map(NormRect::from_bbox);
-        let bg = background.unwrap_or_else(|| {
-            let mut fg = Vec::new();
-            if let Some(r) = logo_bbox {
-                fg.push(r);
-            }
-            if let Some(r) = portrait_bbox {
-                fg.push(r);
-            }
-            extract_background_texture(&original, &fg)
-        });
         Self {
             card_id: card.id.clone(),
             card_title: card.profile.display_name().to_string(),
@@ -93,7 +79,6 @@ impl CropInspectorState {
             original,
             logo,
             portrait,
-            background: bg,
             logo_bbox,
             portrait_bbox,
             theme: card.visual_theme.clone(),
@@ -101,17 +86,6 @@ impl CropInspectorState {
             drag_start: None,
             drag_current: None,
         }
-    }
-
-    fn refresh_background(&mut self) {
-        let mut fg = Vec::new();
-        if let Some(r) = self.logo_bbox {
-            fg.push(r);
-        }
-        if let Some(r) = self.portrait_bbox {
-            fg.push(r);
-        }
-        self.background = extract_background_texture(&self.original, &fg);
     }
 
     fn apply_rect(&mut self, rect: NormRect, textures: &mut TextureCache) {
@@ -129,15 +103,11 @@ impl CropInspectorState {
                 });
                 self.logo_bbox = Some(rect);
                 textures.remove("crop::logo");
-                self.refresh_background();
-                textures.remove("crop::bg");
             }
             CropTool::Portrait => {
                 self.portrait = Some(crop_norm_rect(&self.original, rect));
                 self.portrait_bbox = Some(rect);
                 textures.remove("crop::portrait");
-                self.refresh_background();
-                textures.remove("crop::bg");
             }
             CropTool::Eyedropper => {}
         }
@@ -190,12 +160,7 @@ impl CropInspectorState {
                         let (rectified, _) = auto_rectify(&self.original);
                         self.original = rectified;
                         self.theme = analyze_visual_theme(&self.original, &[]);
-                        self.refresh_background();
                         clear_crop_textures(textures);
-                    }
-                    if ui.button("배경 재추출").clicked() {
-                        self.refresh_background();
-                        textures.remove("crop::bg");
                     }
                     if ui.button("테마 자동 분석").clicked() {
                         let mut excl = Vec::new();
@@ -220,7 +185,6 @@ impl CropInspectorState {
                                 original: self.original.clone(),
                                 logo: self.logo.clone(),
                                 portrait: self.portrait.clone(),
-                                background: self.background.clone(),
                                 logo_bbox: self.logo_bbox,
                                 portrait_bbox: self.portrait_bbox,
                                 theme: self.theme.clone(),
@@ -400,33 +364,19 @@ impl CropInspectorState {
                     });
 
                     right.add_space(10.0);
-                    right.label(
-                        RichText::new("배경 무늬/텍스처 (background.png)")
-                            .family(bold_family())
-                            .size(11.5),
-                    );
-                    let bg_tex = match textures.get("crop::bg") {
-                        Some(h) => h,
-                        None => textures.put_image(ctx, "crop::bg", &self.background),
-                    };
-                    right.add(
-                        egui::Image::new(&bg_tex)
-                            .max_size(Vec2::new(340.0, 130.0))
-                            .corner_radius(CornerRadius::same(6)),
-                    );
-
-                    right.add_space(10.0);
                     right.horizontal(|ui| {
-                        ui.label(RichText::new("배경 유형:").family(bold_family()).size(12.0));
+                        ui.label(
+                            RichText::new("테마 스타일:")
+                                .family(bold_family())
+                                .size(12.0),
+                        );
                         egui::ComboBox::from_id_salt("crop_bg_type")
-                            .selected_text(self.theme.background_type.label_ko())
+                            .selected_text(match self.theme.background_type {
+                                BackgroundType::Gradient => "그라데이션",
+                                _ => "단색",
+                            })
                             .show_ui(ui, |ui| {
-                                for bt in [
-                                    BackgroundType::Solid,
-                                    BackgroundType::Gradient,
-                                    BackgroundType::Pattern,
-                                    BackgroundType::Texture,
-                                ] {
+                                for bt in [BackgroundType::Solid, BackgroundType::Gradient] {
                                     ui.selectable_value(
                                         &mut self.theme.background_type,
                                         bt,
@@ -457,7 +407,6 @@ fn clear_crop_textures(textures: &mut TextureCache) {
     textures.remove("crop::orig");
     textures.remove("crop::logo");
     textures.remove("crop::portrait");
-    textures.remove("crop::bg");
 }
 
 fn paint_norm_rect(ui: &egui::Ui, canvas: Rect, nr: NormRect, color: Color32, label: &str) {

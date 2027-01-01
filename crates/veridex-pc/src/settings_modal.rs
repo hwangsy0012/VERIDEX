@@ -2,6 +2,8 @@
 
 use egui::{Color32, CornerRadius, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
+use veridex_core::{device_column_name, SyncDeviceSlot, MAX_SYNC_DEVICES};
+use veridex_sync::detect_google_drive_desktop_dir;
 use veridex_vision::{AiConnectionTestReport, AiProviderConfig, AiProviderKind, ExtractionMode};
 
 use crate::card_visual::MAX_OVERLAY_OPACITY;
@@ -23,16 +25,32 @@ pub enum SyncMode {
     Disabled,
     LocalFolder,
     GoogleDriveApi,
+    SqliteFileDb,
 }
 
 impl SyncMode {
     pub fn label_ko(self) -> &'static str {
         match self {
-            Self::Disabled => "사용 안 함 (로컬 전용)",
+            Self::Disabled => "사용 안 함 (로컬 저장소 전용)",
             Self::LocalFolder => "동기화 폴더 지정 (Google Drive 데스크톱 / 로컬 폴더)",
             Self::GoogleDriveApi => "Google Drive API 직접 연동 (OAuth 2.0 PKCE)",
+            Self::SqliteFileDb => "경량 파일 DB (암호화 SQLite 단일 파일 .vdxdb / .sqlite)",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileDbPasswordMode {
+    UnlockOrCreate,
+    ChangePassword,
+}
+
+fn default_device_name() -> String {
+    "PC".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +61,12 @@ pub struct SyncSettings {
     pub gdrive_folder_name: String,
     pub gdrive_folder_id: Option<String>,
     pub gdrive_client_id: String,
+    #[serde(default = "default_device_name")]
+    pub device_name: String,
+    #[serde(default)]
+    pub sqlite_file_path: String,
+    #[serde(default = "default_true")]
+    pub sqlite_encrypted: bool,
 }
 
 impl Default for SyncSettings {
@@ -53,6 +77,9 @@ impl Default for SyncSettings {
             gdrive_folder_name: "Veridex".to_string(),
             gdrive_folder_id: None,
             gdrive_client_id: String::new(),
+            device_name: default_device_name(),
+            sqlite_file_path: String::new(),
+            sqlite_encrypted: true,
         }
     }
 }
@@ -69,6 +96,8 @@ pub struct SettingsModalState {
     pub sync_settings: SyncSettings,
     pub gdrive_secret_input: String,
     pub gdrive_connected: bool,
+    pub sqlite_pw_saved: bool,
+    pub registered_devices: Vec<SyncDeviceSlot>,
     pub global_overlay_enabled: bool,
     pub global_overlay_opacity: f32,
 }
@@ -90,6 +119,12 @@ pub enum SettingsAction {
         folder_name: String,
     },
     DisconnectGoogleDrive,
+    PromptFileDbPassword {
+        path: String,
+        mode: FileDbPasswordMode,
+    },
+    ClearFileDbPassword(String),
+    RemoveSyncDevice(String),
     ExportCsv,
     ExportVcardAll,
     BackupZip,
@@ -112,6 +147,8 @@ impl SettingsModalState {
         batch_precision_mode: bool,
         sync_settings: SyncSettings,
         gdrive_connected: bool,
+        sqlite_pw_saved: bool,
+        registered_devices: Vec<SyncDeviceSlot>,
         global_overlay_enabled: bool,
         global_overlay_opacity: f32,
     ) -> Self {
@@ -127,6 +164,8 @@ impl SettingsModalState {
             sync_settings,
             gdrive_secret_input: String::new(),
             gdrive_connected,
+            sqlite_pw_saved,
+            registered_devices,
             global_overlay_enabled,
             global_overlay_opacity: global_overlay_opacity.clamp(0.0, MAX_OVERLAY_OPACITY),
         }
@@ -155,11 +194,7 @@ impl SettingsModalState {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.tab, SettingsTab::Extraction, "추출 / AI");
-                    ui.selectable_value(
-                        &mut self.tab,
-                        SettingsTab::CloudSync,
-                        "Google Drive 동기화",
-                    );
+                    ui.selectable_value(&mut self.tab, SettingsTab::CloudSync, "저장 / 동기화");
                     ui.selectable_value(&mut self.tab, SettingsTab::Appearance, "테마 및 관리");
                 });
                 ui.separator();
@@ -445,16 +480,23 @@ impl SettingsModalState {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.label(
-                    RichText::new("PC ↔ 모바일 공용 클라우드 저장소")
+                    RichText::new("저장소 및 PC ↔ 모바일 동기화 방식")
                         .family(bold_family())
                         .size(13.5),
                 );
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "저장 규격: <지정 폴더>/index.json + cards/<uuid>/{card.json, original/logo/portrait/background.png}",
+                        "● 모든 명함은 항상 로컬 DB에 우선 안전 저장됩니다. 상단 [동기화] 버튼을 누를 때 지정한 경로를 탐색하여 양방향 동기화합니다.",
                     )
                     .size(11.0)
+                    .color(p.success),
+                );
+                ui.label(
+                    RichText::new(
+                        "공용 폴더 규격: index.json + cards/<uuid>/{card.json, original/logo/portrait.png}",
+                    )
+                    .size(10.5)
                     .color(p.text_muted),
                 );
                 ui.add_space(8.0);
@@ -462,6 +504,7 @@ impl SettingsModalState {
                     SyncMode::Disabled,
                     SyncMode::LocalFolder,
                     SyncMode::GoogleDriveApi,
+                    SyncMode::SqliteFileDb,
                 ] {
                     ui.radio_value(&mut self.sync_settings.mode, mode, mode.label_ko());
                 }
@@ -472,13 +515,13 @@ impl SettingsModalState {
                     SyncMode::LocalFolder => {
                         ui.separator();
                         ui.add_space(6.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(
                                     &mut self.sync_settings.local_folder_path,
                                 )
                                 .hint_text(r"예: G:\내 드라이브\Veridex")
-                                .desired_width(400.0),
+                                .desired_width(340.0),
                             );
                             if ui.button("폴더 선택...").clicked() {
                                 if let Some(path) = rfd::FileDialog::new()
@@ -489,6 +532,12 @@ impl SettingsModalState {
                                         path.display().to_string();
                                 }
                             }
+                            if ui.button("Google Drive 경로 자동 탐색").clicked() {
+                                if let Some(detected) = detect_google_drive_desktop_dir() {
+                                    self.sync_settings.local_folder_path =
+                                        detected.display().to_string();
+                                }
+                            }
                         });
                     }
                     SyncMode::GoogleDriveApi => {
@@ -496,21 +545,22 @@ impl SettingsModalState {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_sized(
-                                [100.0, 20.0],
+                                [110.0, 20.0],
                                 egui::Label::new(
-                                    RichText::new("Drive 폴더명").family(bold_family()).size(12.0),
+                                    RichText::new("Drive 폴더 경로").family(bold_family()).size(12.0),
                                 ),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(
                                     &mut self.sync_settings.gdrive_folder_name,
                                 )
+                                .hint_text("예: Veridex 또는 업무/Veridex")
                                 .desired_width(340.0),
                             );
                         });
                         ui.horizontal(|ui| {
                             ui.add_sized(
-                                [100.0, 20.0],
+                                [110.0, 20.0],
                                 egui::Label::new(
                                     RichText::new("Client ID").family(bold_family()).size(12.0),
                                 ),
@@ -525,7 +575,7 @@ impl SettingsModalState {
                         });
                         ui.horizontal(|ui| {
                             ui.add_sized(
-                                [100.0, 20.0],
+                                [110.0, 20.0],
                                 egui::Label::new(
                                     RichText::new("Client Secret").family(bold_family()).size(12.0),
                                 ),
@@ -563,6 +613,167 @@ impl SettingsModalState {
                             }
                         });
                     }
+                    SyncMode::SqliteFileDb => {
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.sync_settings.sqlite_file_path,
+                                )
+                                .hint_text(r"예: G:\내 드라이브\Veridex\cards.vdxdb")
+                                .desired_width(340.0),
+                            );
+                            if ui.button("새 파일 DB 만들기...").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_title("새 VERIDEX 경량 파일 DB 저장")
+                                    .set_file_name("veridex_cards.vdxdb")
+                                    .add_filter("VERIDEX DB", &["vdxdb", "sqlite", "db"])
+                                    .save_file()
+                                {
+                                    self.sync_settings.sqlite_file_path =
+                                        path.display().to_string();
+                                }
+                            }
+                            if ui.button("기존 파일 DB 열기...").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_title("기존 VERIDEX 경량 파일 DB 선택")
+                                    .add_filter("VERIDEX DB", &["vdxdb", "sqlite", "db"])
+                                    .pick_file()
+                                {
+                                    self.sync_settings.sqlite_file_path =
+                                        path.display().to_string();
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut self.sync_settings.sqlite_encrypted,
+                            "암호화 사용 (PBKDF2-HMAC-SHA256 + AES-256-GCM)",
+                        );
+                        ui.label(
+                            RichText::new(if self.sqlite_pw_saved {
+                                "● 이 파일 DB의 암호가 Windows 자격 증명 관리자에 안전하게 저장되어 있습니다. (자동 접속)"
+                            } else {
+                                "○ 암호 미저장 — 최초 접속/동기화 시 1회 입력하면 OS 보안 키체인에 안전하게 보관됩니다."
+                            })
+                            .size(11.0)
+                            .color(if self.sqlite_pw_saved {
+                                p.success
+                            } else {
+                                p.text_muted
+                            }),
+                        );
+                        ui.add_space(4.0);
+                        let has_path = !self.sync_settings.sqlite_file_path.trim().is_empty();
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(has_path, egui::Button::new("암호 설정 / 잠금 해제..."))
+                                .clicked()
+                            {
+                                action = SettingsAction::PromptFileDbPassword {
+                                    path: self.sync_settings.sqlite_file_path.clone(),
+                                    mode: FileDbPasswordMode::UnlockOrCreate,
+                                };
+                            }
+                            if ui
+                                .add_enabled(
+                                    has_path && self.sqlite_pw_saved,
+                                    egui::Button::new("암호 변경..."),
+                                )
+                                .clicked()
+                            {
+                                action = SettingsAction::PromptFileDbPassword {
+                                    path: self.sync_settings.sqlite_file_path.clone(),
+                                    mode: FileDbPasswordMode::ChangePassword,
+                                };
+                            }
+                            if has_path
+                                && self.sqlite_pw_saved
+                                && ui
+                                    .button(RichText::new("저장된 암호 삭제").color(p.danger))
+                                    .clicked()
+                            {
+                                action = SettingsAction::ClearFileDbPassword(
+                                    self.sync_settings.sqlite_file_path.clone(),
+                                );
+                                self.sqlite_pw_saved = false;
+                            }
+                        });
+                    }
+                }
+            });
+
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(p.surface_elevated)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!(
+                        "동기화 디바이스 관리 (등록 {} / 최대 {MAX_SYNC_DEVICES}개)",
+                        self.registered_devices.len()
+                    ))
+                    .family(bold_family())
+                    .size(13.0),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("현재 디바이스")
+                            .family(bold_family())
+                            .size(12.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sync_settings.device_name)
+                            .hint_text("PC")
+                            .desired_width(140.0),
+                    );
+                    for preset in ["PC", "Mobile", "Laptop", "Tablet", "Office_PC"] {
+                        let active = self.sync_settings.device_name.trim() == preset;
+                        if ui.selectable_label(active, preset).clicked() {
+                            self.sync_settings.device_name = preset.to_string();
+                        }
+                    }
+                });
+                let preview_col = device_column_name(&self.sync_settings.device_name);
+                ui.label(
+                    RichText::new(format!(
+                        "동기화 시 DB 및 카드에 체크되는 열 이름: {preview_col}"
+                    ))
+                    .size(11.0)
+                    .color(p.text_muted),
+                );
+                if !self.registered_devices.is_empty() {
+                    ui.add_space(6.0);
+                    for dev in &self.registered_devices {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("• {} ({})", dev.name, dev.column_name))
+                                    .family(bold_family())
+                                    .size(11.5),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    dev.last_synced_at
+                                        .with_timezone(&chrono::Local)
+                                        .format("%Y-%m-%d %H:%M")
+                                        .to_string(),
+                                )
+                                .size(10.5)
+                                .color(p.text_muted),
+                            );
+                            if ui
+                                .small_button(RichText::new("제거").color(p.danger))
+                                .clicked()
+                            {
+                                action = SettingsAction::RemoveSyncDevice(dev.name.clone());
+                            }
+                        });
+                    }
                 }
             });
 
@@ -570,7 +781,7 @@ impl SettingsModalState {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save_btn = egui::Button::new(
-                    RichText::new("동기화 설정 저장")
+                    RichText::new("저장 / 동기화 설정 저장")
                         .family(bold_family())
                         .color(Color32::WHITE),
                 )

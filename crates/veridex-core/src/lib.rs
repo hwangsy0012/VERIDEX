@@ -16,9 +16,9 @@ pub use color::{
 pub use dedup::{find_duplicates, merge_duplicate_into, DuplicateMatch};
 pub use merge::{merge_cards, MergeOutcome};
 pub use model::{
-    new_memo_id, new_uuid, BackgroundType, BusinessCard, CardAssets, CardMemo, CloudIndex,
-    ContactProfile, CropRegions, ExtraField, ForeignProfile, IndexEntry, MemoFieldTag, NormBbox,
-    SearchFilter, SortOrder, VisualTheme,
+    device_column_name, new_memo_id, new_uuid, BackgroundType, BusinessCard, CardAssets, CardMemo,
+    CloudIndex, ContactProfile, CropRegions, ExtraField, ForeignProfile, IndexEntry, MemoFieldTag,
+    NormBbox, SearchFilter, SortOrder, SyncDeviceSlot, VisualTheme, MAX_SYNC_DEVICES,
 };
 pub use search::{
     card_choseong_blob, card_phone_digits_blob, extract_choseong, is_choseong_jamo,

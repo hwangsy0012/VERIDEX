@@ -5,9 +5,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use image::DynamicImage;
 use tracing::info;
+use veridex_core::SyncDeviceSlot;
 use veridex_sync::{
-    authorize_interactive, load_secret, refresh_access_token, sync_with_remote, GoogleDriveClient,
-    LocalFolderRemoteStorage, LocalRepository, RemoteBackend, SyncReport, KEY_GDRIVE_CLIENT_SECRET,
+    authorize_interactive, inspect_file_db, load_file_db_password, load_secret,
+    refresh_access_token, store_file_db_password, sync_with_remote_for_device, FileDbStatus,
+    GoogleDriveClient, LightweightFileDb, LocalFolderRemoteStorage, LocalRepository, RemoteBackend,
+    SyncError, SyncReport, KEY_GDRIVE_CLIENT_SECRET,
 };
 use veridex_vision::{
     extract_business_card, extract_sheet_with_ai, test_ai_connection, AiConnectionTestReport,
@@ -50,6 +53,8 @@ pub enum BackgroundCommand {
     SyncNow {
         data_dir: PathBuf,
         sync_settings: SyncSettings,
+        evict_device: Option<String>,
+        file_db_password_override: Option<String>,
     },
     ConnectGoogleDrive {
         client_id: String,
@@ -77,6 +82,15 @@ pub enum BackgroundEvent {
     },
     AiConnectionTested(AiConnectionTestReport),
     SyncFinished(Result<(SyncReport, Option<String>), String>),
+    SyncNeedsFileDbPassword {
+        path: PathBuf,
+        is_existing_encrypted: bool,
+        error_hint: Option<String>,
+    },
+    DeviceLimitReached {
+        incoming_device: String,
+        existing_devices: Vec<SyncDeviceSlot>,
+    },
     GoogleDriveConnected {
         folder_id: String,
         folder_name: String,
@@ -201,15 +215,23 @@ impl AsyncBus {
                     BackgroundCommand::SyncNow {
                         data_dir,
                         sync_settings,
+                        evict_device,
+                        file_db_password_override,
                     } => {
                         let tx = event_tx.clone();
                         let ctx_clone = ctx.clone();
                         let rt_handle = handle.clone();
                         handle.spawn_blocking(move || {
-                            let result = rt_handle.block_on(async move {
-                                run_sync_job(data_dir, sync_settings).await
+                            let event = rt_handle.block_on(async move {
+                                run_sync_job(
+                                    data_dir,
+                                    sync_settings,
+                                    evict_device,
+                                    file_db_password_override,
+                                )
+                                .await
                             });
-                            let _ = tx.send(BackgroundEvent::SyncFinished(result));
+                            let _ = tx.send(event);
                             ctx_clone.request_repaint();
                         });
                     }
@@ -284,48 +306,148 @@ impl AsyncBus {
 async fn run_sync_job(
     data_dir: PathBuf,
     sync_settings: SyncSettings,
-) -> Result<(SyncReport, Option<String>), String> {
-    let mut repo =
-        LocalRepository::open(&data_dir).map_err(|e| format!("로컬 DB 열기 실패: {e}"))?;
+    evict_device: Option<String>,
+    file_db_password_override: Option<String>,
+) -> BackgroundEvent {
+    let mut repo = match LocalRepository::open(&data_dir) {
+        Ok(r) => r,
+        Err(e) => return BackgroundEvent::SyncFinished(Err(format!("로컬 DB 열기 실패: {e}"))),
+    };
+    let device_name = if sync_settings.device_name.trim().is_empty() {
+        "PC".to_string()
+    } else {
+        sync_settings.device_name.trim().to_string()
+    };
+
+    if sync_settings.mode == SyncMode::SqliteFileDb {
+        let trimmed = sync_settings.sqlite_file_path.trim();
+        if trimmed.is_empty() {
+            return BackgroundEvent::SyncFinished(Err(
+                "경량 파일 DB(.vdxdb / .sqlite) 경로가 설정되지 않았습니다.".into(),
+            ));
+        }
+        let path = PathBuf::from(trimmed);
+        let status = match inspect_file_db(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                return BackgroundEvent::SyncFinished(Err(format!("파일 DB 확인 실패: {e}")));
+            }
+        };
+        let is_existing_encrypted = status == FileDbStatus::EncryptedVault;
+        let needs_password = is_existing_encrypted
+            || (status == FileDbStatus::NotFound && sync_settings.sqlite_encrypted);
+        let override_pw = file_db_password_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let effective_pw = override_pw.clone().or_else(|| load_file_db_password(&path));
+
+        if needs_password && effective_pw.is_none() {
+            return BackgroundEvent::SyncNeedsFileDbPassword {
+                path,
+                is_existing_encrypted,
+                error_hint: None,
+            };
+        }
+
+        let mut fdb = match LightweightFileDb::open_or_create(&path, effective_pw.as_deref()) {
+            Ok(d) => d,
+            Err(SyncError::PasswordRequired(_)) => {
+                return BackgroundEvent::SyncNeedsFileDbPassword {
+                    path,
+                    is_existing_encrypted: true,
+                    error_hint: None,
+                };
+            }
+            Err(SyncError::InvalidPassword) => {
+                return BackgroundEvent::SyncNeedsFileDbPassword {
+                    path,
+                    is_existing_encrypted: true,
+                    error_hint: Some("암호가 올바르지 않습니다. 다시 입력하세요.".into()),
+                };
+            }
+            Err(e) => {
+                return BackgroundEvent::SyncFinished(Err(format!("경량 파일 DB 열기 실패: {e}")));
+            }
+        };
+
+        if let Some(ref pw) = override_pw {
+            let _ = store_file_db_password(&path, pw);
+        }
+
+        return match fdb.sync_with_local_repo(&mut repo, &device_name, evict_device.as_deref()) {
+            Ok(report) => BackgroundEvent::SyncFinished(Ok((report, None))),
+            Err(SyncError::DeviceLimitReached {
+                incoming_device,
+                existing_devices,
+            }) => BackgroundEvent::DeviceLimitReached {
+                incoming_device,
+                existing_devices,
+            },
+            Err(e) => BackgroundEvent::SyncFinished(Err(format!("파일 DB 동기화 실패: {e}"))),
+        };
+    }
+
     let (backend, resolved_folder_id) = match sync_settings.mode {
-        SyncMode::Disabled => return Err("동기화 모드가 비활성화되어 있습니다.".into()),
+        SyncMode::Disabled => {
+            return BackgroundEvent::SyncFinished(Err(
+                "동기화 모드가 비활성화되어 있습니다.".into()
+            ));
+        }
+        SyncMode::SqliteFileDb => unreachable!(),
         SyncMode::LocalFolder => {
             let trimmed = sync_settings.local_folder_path.trim();
             if trimmed.is_empty() {
-                return Err("동기화 폴더 경로가 설정되지 않았습니다.".into());
+                return BackgroundEvent::SyncFinished(Err(
+                    "동기화 폴더 경로가 설정되지 않았습니다.".into(),
+                ));
             }
-            let storage = LocalFolderRemoteStorage::new(trimmed)
-                .map_err(|e| format!("동기화 폴더 접근 실패: {e}"))?;
+            let storage = match LocalFolderRemoteStorage::new(trimmed) {
+                Ok(s) => s,
+                Err(e) => {
+                    return BackgroundEvent::SyncFinished(Err(format!(
+                        "동기화 폴더 접근 실패: {e}"
+                    )));
+                }
+            };
             (RemoteBackend::LocalFolder(storage), None)
         }
         SyncMode::GoogleDriveApi => {
             let client_id = sync_settings.gdrive_client_id.trim();
             if client_id.is_empty() {
-                return Err("Google OAuth Client ID가 설정되지 않았습니다.".into());
+                return BackgroundEvent::SyncFinished(Err(
+                    "Google OAuth Client ID가 설정되지 않았습니다.".into(),
+                ));
             }
             let client_secret = load_secret(KEY_GDRIVE_CLIENT_SECRET).unwrap_or_default();
-            let access_token = refresh_access_token(client_id, &client_secret)
-                .await
-                .map_err(|e| format!("토큰 갱신 실패: {e}"))?;
-            let client = GoogleDriveClient::new(access_token)
-                .map_err(|e| format!("Drive 클라이언트 오류: {e}"))?;
-            let folder_name = if sync_settings.gdrive_folder_name.trim().is_empty() {
+            let access_token = match refresh_access_token(client_id, &client_secret).await {
+                Ok(t) => t,
+                Err(e) => {
+                    return BackgroundEvent::SyncFinished(Err(format!("토큰 갱신 실패: {e}")));
+                }
+            };
+            let client = match GoogleDriveClient::new(access_token) {
+                Ok(c) => c,
+                Err(e) => {
+                    return BackgroundEvent::SyncFinished(Err(format!(
+                        "Drive 클라이언트 오류: {e}"
+                    )));
+                }
+            };
+            let folder_path = if sync_settings.gdrive_folder_name.trim().is_empty() {
                 "Veridex"
             } else {
                 sync_settings.gdrive_folder_name.trim()
             };
-            let folder_id = if let Some(existing_id) = sync_settings
-                .gdrive_folder_id
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                existing_id.to_string()
-            } else {
-                client
-                    .find_or_create_folder(folder_name, None)
-                    .await
-                    .map_err(|e| format!("Drive 폴더 확인 실패: {e}"))?
-                    .id
+            // Always explore/resolve the configured Drive path when Sync is clicked
+            let folder_id = match client.resolve_or_create_folder_path(folder_path).await {
+                Ok(meta) => meta.id,
+                Err(e) => {
+                    return BackgroundEvent::SyncFinished(Err(format!(
+                        "Drive 경로 탐색 실패: {e}"
+                    )));
+                }
             };
             (
                 RemoteBackend::GoogleDrive {
@@ -337,10 +459,19 @@ async fn run_sync_job(
         }
     };
 
-    let report = sync_with_remote(&mut repo, &backend)
+    match sync_with_remote_for_device(&mut repo, &backend, &device_name, evict_device.as_deref())
         .await
-        .map_err(|e| format!("동기화 실패: {e}"))?;
-    Ok((report, resolved_folder_id))
+    {
+        Ok(report) => BackgroundEvent::SyncFinished(Ok((report, resolved_folder_id))),
+        Err(SyncError::DeviceLimitReached {
+            incoming_device,
+            existing_devices,
+        }) => BackgroundEvent::DeviceLimitReached {
+            incoming_device,
+            existing_devices,
+        },
+        Err(e) => BackgroundEvent::SyncFinished(Err(format!("동기화 실패: {e}"))),
+    }
 }
 
 async fn run_oauth_connect(

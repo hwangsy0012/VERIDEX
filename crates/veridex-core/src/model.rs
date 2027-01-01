@@ -1,8 +1,44 @@
 //! VERIDEX domain models and Schema v1 (`card.json`, `index.json`).
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Maximum number of devices tracked in a single VERIDEX sync database.
+pub const MAX_SYNC_DEVICES: usize = 5;
+
+/// Registered device slot used to track per-device sync state (`is_<Device>` columns).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncDeviceSlot {
+    pub name: String,
+    pub column_name: String,
+    pub registered_at: DateTime<Utc>,
+    pub last_synced_at: DateTime<Utc>,
+}
+
+/// Converts a user-facing device name (e.g. `"PC"`, `"Mobile"`, `"Office-PC"`) into a safe
+/// SQLite/JSON sync flag column identifier prefixed with `is_`.
+pub fn device_column_name(device_name: &str) -> String {
+    let mut clean = String::new();
+    let mut last_underscore = false;
+    for ch in device_name.trim().chars() {
+        if ch.is_alphanumeric() {
+            clean.push(ch);
+            last_underscore = false;
+        } else if !last_underscore && !clean.is_empty() {
+            clean.push('_');
+            last_underscore = true;
+        }
+    }
+    let clean = clean.trim_matches('_');
+    if clean.is_empty() {
+        "is_Device".to_string()
+    } else {
+        format!("is_{clean}")
+    }
+}
 
 use crate::color::{classify_hex_family, recommended_text_color, ColorFamily};
 use crate::SCHEMA_VERSION;
@@ -509,6 +545,8 @@ pub struct BusinessCard {
     pub visual_theme: VisualTheme,
     #[serde(default)]
     pub memos: Vec<CardMemo>,
+    #[serde(default)]
+    pub device_sync_flags: BTreeMap<String, bool>,
 }
 
 impl BusinessCard {
@@ -526,6 +564,7 @@ impl BusinessCard {
             assets: CardAssets::default(),
             visual_theme: VisualTheme::default(),
             memos: Vec::new(),
+            device_sync_flags: BTreeMap::new(),
         }
     }
 
@@ -581,6 +620,8 @@ pub struct IndexEntry {
     pub name: String,
     #[serde(default)]
     pub company: String,
+    #[serde(default)]
+    pub device_sync_flags: BTreeMap<String, bool>,
 }
 
 /// Cloud manifest stored at `<TargetFolder>/index.json`.
@@ -590,6 +631,8 @@ pub struct CloudIndex {
     pub schema_version: u32,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
+    pub devices: Vec<SyncDeviceSlot>,
+    #[serde(default)]
     pub entries: Vec<IndexEntry>,
 }
 
@@ -598,6 +641,7 @@ impl Default for CloudIndex {
         Self {
             schema_version: SCHEMA_VERSION,
             updated_at: Utc::now(),
+            devices: Vec::new(),
             entries: Vec::new(),
         }
     }
@@ -836,5 +880,15 @@ mod tests {
         assert!(legacy_card.profile.credentials.is_empty());
         assert!(legacy_card.profile.direct_phones.is_empty());
         assert!(legacy_card.profile.career_history.is_empty());
+        assert!(legacy_card.device_sync_flags.is_empty());
+    }
+
+    #[test]
+    fn device_column_name_sanitizes_and_prefixes_with_is() {
+        assert_eq!(device_column_name("PC"), "is_PC");
+        assert_eq!(device_column_name("Mobile"), "is_Mobile");
+        assert_eq!(device_column_name("  Office-PC #1  "), "is_Office_PC_1");
+        assert_eq!(device_column_name("업무노트북"), "is_업무노트북");
+        assert_eq!(device_column_name("   ---   "), "is_Device");
     }
 }

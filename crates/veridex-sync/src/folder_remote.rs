@@ -81,3 +81,27 @@ impl LocalFolderRemoteStorage {
         atomic_write(&dir.join(filename), bytes)
     }
 }
+
+/// Probes common Google Drive for Desktop mount paths on Windows and returns `<root>\Veridex`
+/// for the first accessible Google Drive root found.
+pub fn detect_google_drive_desktop_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = vec![
+        PathBuf::from(r"G:\내 드라이브"),
+        PathBuf::from(r"G:\My Drive"),
+        PathBuf::from(r"H:\내 드라이브"),
+        PathBuf::from(r"H:\My Drive"),
+        PathBuf::from(r"I:\내 드라이브"),
+        PathBuf::from(r"I:\My Drive"),
+    ];
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let base = PathBuf::from(profile);
+        candidates.push(base.join("내 드라이브"));
+        candidates.push(base.join("Google Drive"));
+    }
+    for root in candidates {
+        if root.is_dir() {
+            return Some(root.join("Veridex"));
+        }
+    }
+    None
+}

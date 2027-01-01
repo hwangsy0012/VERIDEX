@@ -128,11 +128,11 @@ impl OnboardingState {
                                         .color(p.text_primary),
                                 );
                                 ui.add_space(8.0);
-                                ui.label("PC와 모바일 간 공유 저장을 위해 설정 → Google Drive 동기화 탭에서");
-                                ui.label("동기화 폴더(예: G:\\내 드라이브\\Veridex) 또는 OAuth 2.0 계정을 연결할 수 있습니다.");
+                                ui.label("PC와 모바일 간 공유 저장을 위해 설정 → 저장 / 동기화 탭에서");
+                                ui.label("동기화 폴더(예: G:\\내 드라이브\\Veridex), OAuth 2.0, 또는 암호화 경량 파일 DB(.vdxdb)를 연결할 수 있습니다.");
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new("공용 포맷: index.json + cards/<uuid>/{card.json, original/logo/portrait/background.png}")
+                                    RichText::new("공용 포맷: index.json + cards/<uuid>/{card.json, original/logo/portrait.png}")
                                         .size(11.5)
                                         .color(p.text_muted),
                                 );

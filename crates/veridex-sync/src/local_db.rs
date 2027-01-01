@@ -1,13 +1,15 @@
 //! Local SQLite repository paired with `AssetStore` for offline-first storage.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use tracing::info;
 use veridex_core::{
-    card_choseong_blob, card_phone_digits_blob, is_choseong_query, normalize_phone_digits,
-    BusinessCard, CardMemo, MemoFieldTag, SearchFilter, SortOrder,
+    card_choseong_blob, card_phone_digits_blob, device_column_name, is_choseong_query,
+    normalize_phone_digits, BusinessCard, CardMemo, MemoFieldTag, SearchFilter, SortOrder,
+    SyncDeviceSlot, MAX_SYNC_DEVICES,
 };
 
 use crate::assets::AssetStore;
@@ -125,6 +127,19 @@ impl LocalRepository {
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_devices (
+                slot_index INTEGER PRIMARY KEY CHECK (slot_index BETWEEN 1 AND 5),
+                name TEXT NOT NULL UNIQUE,
+                column_name TEXT NOT NULL UNIQUE,
+                registered_at TEXT NOT NULL,
+                last_synced_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS card_device_sync (
+                card_id TEXT PRIMARY KEY,
+                FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE
             );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(
@@ -416,6 +431,7 @@ impl LocalRepository {
 
         Self::index_card_fts(&tx, card)?;
         tx.commit()?;
+        self.set_card_device_flags(&card.id, &card.device_sync_flags)?;
         Ok(content_hash)
     }
 
@@ -778,6 +794,244 @@ impl LocalRepository {
         }
         Ok(out)
     }
+
+    /// Lists all registered sync devices ordered by slot index (`1..=5`).
+    pub fn list_sync_devices(&self) -> Result<Vec<SyncDeviceSlot>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, column_name, registered_at, last_synced_at FROM sync_devices ORDER BY slot_index ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let reg_s: String = r.get(2)?;
+            let last_s: String = r.get(3)?;
+            Ok(SyncDeviceSlot {
+                name: r.get(0)?,
+                column_name: r.get(1)?,
+                registered_at: DateTime::parse_from_rfc3339(&reg_s)
+                    .map(|d| d.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now()),
+                last_synced_at: DateTime::parse_from_rfc3339(&last_s)
+                    .map(|d| d.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now()),
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists all dynamic `is_*` columns currently present on `card_device_sync`.
+    pub fn list_card_device_sync_columns(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(card_device_sync)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(std::result::Result::ok)
+            .filter(|c| c != "card_id")
+            .collect();
+        Ok(cols)
+    }
+
+    /// Ensures `device_name` is registered in `sync_devices` (max 5 slots) and has an `is_*`
+    /// column on `card_device_sync`. Returns `SyncError::DeviceLimitReached` when 5 devices
+    /// are already registered and `evict_device` is `None`.
+    pub fn ensure_sync_device(
+        &mut self,
+        device_name: &str,
+        evict_device: Option<&str>,
+    ) -> Result<SyncDeviceSlot> {
+        let clean_name = if device_name.trim().is_empty() {
+            "PC"
+        } else {
+            device_name.trim()
+        };
+        let mut devices = self.list_sync_devices()?;
+        let now = Utc::now();
+
+        if let Some(pos) = devices
+            .iter()
+            .position(|d| d.name.eq_ignore_ascii_case(clean_name))
+        {
+            devices[pos].last_synced_at = now;
+            let slot = devices[pos].clone();
+            self.reconcile_sync_devices(&devices)?;
+            return Ok(slot);
+        }
+
+        let mut evicted_col: Option<String> = None;
+        if let Some(victim) = evict_device.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(pos) = devices
+                .iter()
+                .position(|d| d.name.eq_ignore_ascii_case(victim))
+            {
+                let removed = devices.remove(pos);
+                evicted_col = Some(removed.column_name);
+            }
+        }
+
+        if devices.len() >= MAX_SYNC_DEVICES {
+            return Err(SyncError::DeviceLimitReached {
+                incoming_device: clean_name.to_string(),
+                existing_devices: devices,
+            });
+        }
+
+        let base_col = device_column_name(clean_name);
+        let mut col = base_col.clone();
+        let mut suffix = 2usize;
+        while devices.iter().any(|d| d.column_name == col) {
+            col = format!("{base_col}_{suffix}");
+            suffix += 1;
+        }
+        let slot = SyncDeviceSlot {
+            name: clean_name.to_string(),
+            column_name: col,
+            registered_at: now,
+            last_synced_at: now,
+        };
+        devices.push(slot.clone());
+
+        if let Some(ref vc) = evicted_col {
+            self.strip_device_flag_from_all_cards(vc)?;
+        }
+        self.reconcile_sync_devices(&devices)?;
+        Ok(slot)
+    }
+
+    /// Removes `device_name` from `sync_devices`, drops its `is_*` column, and strips its flag
+    /// from every stored card JSON.
+    pub fn evict_sync_device(&mut self, device_name: &str) -> Result<()> {
+        let mut devices = self.list_sync_devices()?;
+        let Some(pos) = devices
+            .iter()
+            .position(|d| d.name.eq_ignore_ascii_case(device_name.trim()))
+        else {
+            return Ok(());
+        };
+        let removed = devices.remove(pos);
+        self.strip_device_flag_from_all_cards(&removed.column_name)?;
+        self.reconcile_sync_devices(&devices)?;
+        Ok(())
+    }
+
+    /// Strips a removed device column key from all cards' stored `device_sync_flags`.
+    pub fn strip_device_flag_from_all_cards(&mut self, column_name: &str) -> Result<()> {
+        let all = self.list_all_cards_including_deleted()?;
+        for mut card in all {
+            if card.device_sync_flags.remove(column_name).is_some() {
+                let json = serde_json::to_string(&card)?;
+                self.conn.execute(
+                    "UPDATE cards SET card_json = ?2 WHERE id = ?1",
+                    params![card.id, json],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Synchronizes local `sync_devices` and `card_device_sync` columns to match `devices`
+    /// (capped at `MAX_SYNC_DEVICES` = 5).
+    pub fn reconcile_sync_devices(&mut self, devices: &[SyncDeviceSlot]) -> Result<()> {
+        let capped: Vec<SyncDeviceSlot> = devices.iter().take(MAX_SYNC_DEVICES).cloned().collect();
+        self.conn.execute("DELETE FROM sync_devices", [])?;
+        for (i, d) in capped.iter().enumerate() {
+            self.conn.execute(
+                r#"
+                INSERT INTO sync_devices (slot_index, name, column_name, registered_at, last_synced_at)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                "#,
+                params![
+                    (i + 1) as i64,
+                    d.name,
+                    d.column_name,
+                    d.registered_at.to_rfc3339(),
+                    d.last_synced_at.to_rfc3339(),
+                ],
+            )?;
+        }
+
+        let valid_cols: Vec<String> = capped
+            .iter()
+            .filter(|d| is_safe_device_col(&d.column_name))
+            .map(|d| d.column_name.clone())
+            .collect();
+        let existing_cols = self.list_card_device_sync_columns()?;
+        let shared_cols: Vec<String> = valid_cols
+            .iter()
+            .filter(|c| existing_cols.contains(c))
+            .cloned()
+            .collect();
+
+        let mut create_defs = vec!["card_id TEXT PRIMARY KEY".to_string()];
+        for c in &valid_cols {
+            create_defs.push(format!("{} INTEGER NOT NULL DEFAULT 0", quote_sql_ident(c)));
+        }
+        create_defs
+            .push("FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE".to_string());
+
+        self.conn.execute_batch(&format!(
+            "DROP TABLE IF EXISTS card_device_sync_new;
+             CREATE TABLE card_device_sync_new ({});",
+            create_defs.join(", ")
+        ))?;
+
+        if shared_cols.is_empty() {
+            self.conn.execute_batch(
+                "INSERT OR IGNORE INTO card_device_sync_new (card_id)
+                 SELECT card_id FROM card_device_sync;",
+            )?;
+        } else {
+            let mut copy_list = vec!["card_id".to_string()];
+            copy_list.extend(shared_cols.iter().map(|c| quote_sql_ident(c)));
+            let joined = copy_list.join(", ");
+            self.conn.execute_batch(&format!(
+                "INSERT OR IGNORE INTO card_device_sync_new ({joined})
+                 SELECT {joined} FROM card_device_sync;"
+            ))?;
+        }
+        self.conn.execute_batch(
+            "DROP TABLE card_device_sync;
+             ALTER TABLE card_device_sync_new RENAME TO card_device_sync;",
+        )?;
+        Ok(())
+    }
+
+    /// Updates `card_device_sync` row flags for all currently registered `is_*` columns.
+    pub fn set_card_device_flags(
+        &self,
+        card_id: &str,
+        flags: &BTreeMap<String, bool>,
+    ) -> Result<()> {
+        let cols = self.list_card_device_sync_columns()?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO card_device_sync (card_id) VALUES (?1)",
+            params![card_id],
+        )?;
+        for col in cols {
+            if !is_safe_device_col(&col) {
+                continue;
+            }
+            let v = if flags.get(&col).copied().unwrap_or(false) {
+                1i64
+            } else {
+                0i64
+            };
+            let q = quote_sql_ident(&col);
+            self.conn.execute(
+                &format!("UPDATE card_device_sync SET {q} = ?2 WHERE card_id = ?1"),
+                params![card_id, v],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn is_safe_device_col(col: &str) -> bool {
+    col.starts_with("is_") && col.len() > 3 && col.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn quote_sql_ident(col: &str) -> String {
+    format!("\"{}\"", col.replace('"', ""))
 }
 
 fn build_fts_query(raw: &str) -> Option<String> {

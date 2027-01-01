@@ -7,10 +7,12 @@ use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use tracing::{info, warn};
 use veridex_core::{
     app_version, find_duplicates, merge_duplicate_into, BusinessCard, ColorFamily, DuplicateMatch,
-    MemoFieldTag, SearchFilter, SortOrder, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO,
+    MemoFieldTag, SearchFilter, SortOrder, SyncDeviceSlot, APP_NAME, APP_SUBTITLE, APP_SUBTITLE_KO,
 };
 use veridex_sync::{
-    delete_secret, has_secret, load_secret, store_secret, LocalRepository, SearchHit, KEY_AI_API,
+    delete_file_db_password, delete_secret, has_file_db_password, has_secret,
+    load_file_db_password, load_secret, store_file_db_password, store_secret, LightweightFileDb,
+    LocalRepository, SearchHit, KEY_AI_API,
 };
 use veridex_vision::AiProviderConfig;
 
@@ -27,7 +29,9 @@ use crate::form_modal::{
 };
 use crate::memo_panel::{MemoAction, MemoPanelState};
 use crate::onboarding::{OnboardingAction, OnboardingState};
-use crate::settings_modal::{SettingsAction, SettingsModalState, SyncMode, SyncSettings};
+use crate::settings_modal::{
+    FileDbPasswordMode, SettingsAction, SettingsModalState, SyncMode, SyncSettings,
+};
 use crate::state::{SyncStatus, ToastKind, ToastQueue};
 use crate::textures::{card_asset_key, encode_png, TextureCache};
 use crate::theme::{apply_executive_theme, responsive_window_rect, Palette, ThemeMode};
@@ -75,11 +79,27 @@ pub fn resolve_data_dir_with(
     (PathBuf::from("local_data"), false)
 }
 
+struct DbPasswordModalState {
+    path: PathBuf,
+    mode: FileDbPasswordMode,
+    is_existing_encrypted: bool,
+    password: String,
+    confirm: String,
+    error_hint: Option<String>,
+}
+
+struct DeviceLimitModalState {
+    incoming_device: String,
+    existing_devices: Vec<SyncDeviceSlot>,
+    selected_victim: String,
+}
+
 pub struct VeridexApp {
     repo: LocalRepository,
     async_bus: AsyncBus,
     textures: TextureCache,
     cards: Vec<BusinessCard>,
+    sync_devices: Vec<SyncDeviceSlot>,
     selected_card_id: Option<String>,
     search_filter: SearchFilter,
     search_hits: Vec<SearchHit>,
@@ -97,6 +117,8 @@ pub struct VeridexApp {
     batch_modal: Option<BatchModalState>,
     next_batch_job_id: u64,
     settings_modal: Option<SettingsModalState>,
+    db_password_modal: Option<DbPasswordModalState>,
+    device_limit_modal: Option<DeviceLimitModalState>,
     onboarding: Option<OnboardingState>,
     memo_panel: MemoPanelState,
     ai_config: AiProviderConfig,
@@ -108,7 +130,6 @@ pub struct VeridexApp {
     syncing: bool,
     last_synced_at: Option<chrono::DateTime<chrono::Local>>,
     compare_original: bool,
-    emphasize_bg: bool,
     global_overlay_enabled: bool,
     global_overlay_opacity: f32,
     show_foreign_profile: bool,
@@ -144,6 +165,7 @@ impl VeridexApp {
         async_bus.send(BackgroundCommand::Ping);
 
         let cards = repo.list_cards(SortOrder::UpdatedDesc).unwrap_or_default();
+        let sync_devices = repo.list_sync_devices().unwrap_or_default();
         let companies = repo.list_companies().unwrap_or_default();
         let search_hits = cards
             .iter()
@@ -213,6 +235,7 @@ impl VeridexApp {
             async_bus,
             textures: TextureCache::default(),
             cards,
+            sync_devices,
             selected_card_id,
             search_filter: SearchFilter::default(),
             search_hits,
@@ -230,6 +253,8 @@ impl VeridexApp {
             batch_modal: None,
             next_batch_job_id: 1,
             settings_modal: None,
+            db_password_modal: None,
+            device_limit_modal: None,
             onboarding,
             memo_panel: MemoPanelState::default(),
             ai_config,
@@ -241,7 +266,6 @@ impl VeridexApp {
             syncing: false,
             last_synced_at: None,
             compare_original: false,
-            emphasize_bg: false,
             global_overlay_enabled,
             global_overlay_opacity,
             show_foreign_profile: false,
@@ -256,8 +280,12 @@ impl VeridexApp {
         match self.repo.list_cards(self.sort_order) {
             Ok(list) => {
                 self.cards = list;
+                self.sync_devices = self.repo.list_sync_devices().unwrap_or_default();
                 self.companies = self.repo.list_companies().unwrap_or_default();
                 self.refresh_search();
+                if let Some(modal) = self.settings_modal.as_mut() {
+                    modal.registered_devices = self.sync_devices.clone();
+                }
                 if let Some(sel) = &self.selected_card_id {
                     if !self.cards.iter().any(|c| &c.id == sel) {
                         self.selected_card_id = self.cards.first().map(|c| c.id.clone());
@@ -297,13 +325,21 @@ impl VeridexApp {
     }
 
     fn trigger_sync(&mut self) {
+        self.trigger_sync_with_options(None, None);
+    }
+
+    fn trigger_sync_with_options(
+        &mut self,
+        evict_device: Option<String>,
+        file_db_password_override: Option<String>,
+    ) {
         if self.syncing {
             return;
         }
         if self.sync_settings.mode == SyncMode::Disabled {
             self.toasts.push(
                 ToastKind::Info,
-                "설정 → Google Drive 동기화 탭에서 폴더 또는 계정을 먼저 지정하세요.",
+                "설정 → 저장 / 동기화 탭에서 폴더, 계정 또는 파일 DB를 먼저 지정하세요.",
             );
             return;
         }
@@ -312,6 +348,8 @@ impl VeridexApp {
         self.async_bus.send(BackgroundCommand::SyncNow {
             data_dir: self.repo.data_dir().to_path_buf(),
             sync_settings: self.sync_settings.clone(),
+            evict_device,
+            file_db_password_override,
         });
     }
 
@@ -505,15 +543,7 @@ impl VeridexApp {
             .as_deref()
             .and_then(|f| self.repo.asset_path(&card.id, f))
             .and_then(|p| veridex_vision::load_image_file(&p).ok());
-        let background = card
-            .assets
-            .background
-            .as_deref()
-            .and_then(|f| self.repo.asset_path(&card.id, f))
-            .and_then(|p| veridex_vision::load_image_file(&p).ok());
-        self.crop_inspector = Some(CropInspectorState::open(
-            card, original, logo, portrait, background,
-        ));
+        self.crop_inspector = Some(CropInspectorState::open(card, original, logo, portrait));
     }
 
     fn render_crop_inspector(&mut self, ctx: &egui::Context, p: Palette) {
@@ -531,7 +561,6 @@ impl VeridexApp {
                     original,
                     logo,
                     portrait,
-                    background,
                     logo_bbox,
                     portrait_bbox,
                     theme,
@@ -570,15 +599,6 @@ impl VeridexApp {
                         let _ = self.repo.assets().remove_asset(&card_id, "portrait.png");
                         card.assets.portrait = None;
                     }
-                    if let Some(bytes) = encode_png(&background) {
-                        if self
-                            .repo
-                            .save_asset(&card_id, "background.png", &bytes)
-                            .is_ok()
-                        {
-                            card.assets.background = Some("background.png".into());
-                        }
-                    }
                     card.assets.crop_regions.logo_bbox = logo_bbox.map(|r| r.to_bbox());
                     card.assets.crop_regions.portrait_bbox = portrait_bbox.map(|r| r.to_bbox());
                     card.visual_theme = theme;
@@ -589,7 +609,7 @@ impl VeridexApp {
                     self.reload_cards();
                     self.toasts.push(
                         ToastKind::Success,
-                        "로고·사진·배경 및 테마 보정 결과를 저장했습니다.",
+                        "로고·사진 및 테마 보정 결과를 저장했습니다.",
                     );
                 }
             }
@@ -687,17 +707,6 @@ impl VeridexApp {
                 }
             }
         }
-        if let Some(ref bg) = draft.extracted_background {
-            if let Some(bytes) = encode_png(bg) {
-                if self
-                    .repo
-                    .save_asset(&card.id, "background.png", &bytes)
-                    .is_ok()
-                {
-                    card.assets.background = Some("background.png".into());
-                }
-            }
-        }
         card.assets.crop_regions.logo_bbox = draft.logo_bbox;
         card.assets.crop_regions.portrait_bbox = draft.portrait_bbox;
 
@@ -735,10 +744,8 @@ impl VeridexApp {
             config: self.ai_config.clone(),
             api_key,
         });
-        self.toasts.push(
-            ToastKind::Info,
-            "OCR 및 로고·사진·배경 추출을 시작했습니다...",
-        );
+        self.toasts
+            .push(ToastKind::Info, "OCR 및 로고·사진 추출을 시작했습니다...");
     }
 
     fn trigger_back_extraction(&mut self, img: image::DynamicImage) {
@@ -774,7 +781,6 @@ impl VeridexApp {
                     draft.extracted_logo = res.logo;
                     draft.portrait_dirty = res.portrait.is_some();
                     draft.extracted_portrait = res.portrait;
-                    draft.extracted_background = Some(res.background);
                     draft.logo_bbox = res.logo_bbox.map(|r| r.to_bbox());
                     draft.portrait_bbox = res.portrait_bbox.map(|r| r.to_bbox());
                     self.textures.remove("draft::front");
@@ -787,11 +793,11 @@ impl VeridexApp {
                     } else if res.used_ai {
                         self.toasts.push(
                             ToastKind::Success,
-                            "AI 고정밀 추출(인적사항·로고·배경) 완료!",
+                            "AI 고정밀 추출(인적사항·로고·사진) 완료!",
                         );
                     } else {
                         self.toasts
-                            .push(ToastKind::Success, "로컬 OCR 및 로고·배경 추출 완료!");
+                            .push(ToastKind::Success, "로컬 OCR 및 로고·사진 추출 완료!");
                     }
                 }
                 BackgroundEvent::BackExtractionDone(res) => {
@@ -920,6 +926,12 @@ impl VeridexApp {
                             self.last_synced_at = Some(chrono::Local::now());
                             self.textures.clear();
                             self.reload_cards();
+                            if let Some(modal) = self.settings_modal.as_mut() {
+                                let fp = self.sync_settings.sqlite_file_path.trim();
+                                modal.sqlite_pw_saved = !fp.is_empty()
+                                    && has_file_db_password(std::path::Path::new(fp));
+                                modal.registered_devices = self.sync_devices.clone();
+                            }
                             self.toasts.push(ToastKind::Success, report.summary_ko());
                         }
                         Err(err) => {
@@ -927,6 +939,38 @@ impl VeridexApp {
                             self.toasts.push(ToastKind::Error, err);
                         }
                     }
+                }
+                BackgroundEvent::SyncNeedsFileDbPassword {
+                    path,
+                    is_existing_encrypted,
+                    error_hint,
+                } => {
+                    self.syncing = false;
+                    self.refresh_sync_status();
+                    self.db_password_modal = Some(DbPasswordModalState {
+                        path,
+                        mode: FileDbPasswordMode::UnlockOrCreate,
+                        is_existing_encrypted,
+                        password: String::new(),
+                        confirm: String::new(),
+                        error_hint,
+                    });
+                }
+                BackgroundEvent::DeviceLimitReached {
+                    incoming_device,
+                    existing_devices,
+                } => {
+                    self.syncing = false;
+                    self.refresh_sync_status();
+                    let default_victim = existing_devices
+                        .first()
+                        .map(|d| d.name.clone())
+                        .unwrap_or_default();
+                    self.device_limit_modal = Some(DeviceLimitModalState {
+                        incoming_device,
+                        existing_devices,
+                        selected_victim: default_victim,
+                    });
                 }
                 BackgroundEvent::GoogleDriveConnected {
                     folder_id,
@@ -1522,6 +1566,9 @@ impl VeridexApp {
                             .on_hover_text("OCR 모드, AI API 키, 테마 설정")
                             .clicked()
                         {
+                            let sqlite_path = self.sync_settings.sqlite_file_path.trim();
+                            let sqlite_pw_saved = !sqlite_path.is_empty()
+                                && has_file_db_password(std::path::Path::new(sqlite_path));
                             self.settings_modal = Some(SettingsModalState::open(
                                 self.ai_config.clone(),
                                 has_secret(KEY_AI_API),
@@ -1529,6 +1576,8 @@ impl VeridexApp {
                                 self.batch_precision_mode,
                                 self.sync_settings.clone(),
                                 has_secret(veridex_sync::KEY_GDRIVE_REFRESH_TOKEN),
+                                sqlite_pw_saved,
+                                self.sync_devices.clone(),
                                 self.global_overlay_enabled,
                                 self.global_overlay_opacity,
                             ));
@@ -2074,11 +2123,6 @@ impl VeridexApp {
                             let key = card_asset_key(&card.id, f);
                             self.textures.get_or_load_path(ctx, &key, &path)
                         });
-                        let bg_tex = card.assets.background.as_deref().and_then(|f| {
-                            let path = self.repo.asset_path(&card.id, f)?;
-                            let key = card_asset_key(&card.id, f);
-                            self.textures.get_or_load_path(ctx, &key, &path)
-                        });
                         let orig_tex = card.assets.original_front.as_deref().and_then(|f| {
                             let path = self.repo.asset_path(&card.id, f)?;
                             let key = card_asset_key(&card.id, f);
@@ -2226,8 +2270,6 @@ impl VeridexApp {
                                 &card,
                                 logo_tex.as_ref(),
                                 portrait_tex.as_ref(),
-                                bg_tex.as_ref(),
-                                self.emphasize_bg,
                                 self.global_overlay_enabled
                                     .then_some(self.global_overlay_opacity),
                                 showing_foreign,
@@ -2246,8 +2288,7 @@ impl VeridexApp {
                                 .show(ui, |ui| {
                                     ui.label(
                                         RichText::new(format!(
-                                            "배경: {} · {}",
-                                            card.visual_theme.background_type.label_ko(),
+                                            "테마 색상: {}",
                                             card.visual_theme.color_family.label_ko()
                                         ))
                                         .size(11.0)
@@ -2313,11 +2354,40 @@ impl VeridexApp {
                                     }
                                 }
                             }
-                            ui.checkbox(&mut self.emphasize_bg, "배경 그래픽 강조");
                             if orig_tex.is_some() || orig_back_tex.is_some() {
                                 ui.toggle_value(&mut self.compare_original, "원본 명함 비교");
                             }
                         });
+
+                        if !self.sync_devices.is_empty() {
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("동기화 디바이스:")
+                                        .size(10.5)
+                                        .color(p.text_muted),
+                                );
+                                for dev in &self.sync_devices {
+                                    let synced = card
+                                        .device_sync_flags
+                                        .get(&dev.column_name)
+                                        .copied()
+                                        .unwrap_or(false);
+                                    let badge = if synced {
+                                        format!("☑ {}", dev.column_name)
+                                    } else {
+                                        format!("☐ {}", dev.column_name)
+                                    };
+                                    ui.label(
+                                        RichText::new(badge).size(10.5).color(if synced {
+                                            p.success
+                                        } else {
+                                            p.text_muted
+                                        }),
+                                    );
+                                }
+                            });
+                        }
 
                         ui.add_space(16.0);
 
@@ -3940,9 +4010,53 @@ impl VeridexApp {
                 if let Ok(json) = serde_json::to_string(&ss) {
                     let _ = self.repo.set_setting("sync_settings_json", &json);
                 }
+                let fp = self.sync_settings.sqlite_file_path.trim();
+                modal.sqlite_pw_saved =
+                    !fp.is_empty() && has_file_db_password(std::path::Path::new(fp));
                 self.refresh_sync_status();
                 self.toasts
-                    .push(ToastKind::Success, "동기화 설정을 저장했습니다.");
+                    .push(ToastKind::Success, "저장 / 동기화 설정을 저장했습니다.");
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::PromptFileDbPassword { path, mode } => {
+                let pbuf = PathBuf::from(path.trim());
+                let is_existing_encrypted = veridex_sync::inspect_file_db(&pbuf)
+                    .map(|s| s == veridex_sync::FileDbStatus::EncryptedVault)
+                    .unwrap_or(false);
+                self.db_password_modal = Some(DbPasswordModalState {
+                    path: pbuf,
+                    mode,
+                    is_existing_encrypted,
+                    password: String::new(),
+                    confirm: String::new(),
+                    error_hint: None,
+                });
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::ClearFileDbPassword(path) => {
+                let _ = delete_file_db_password(std::path::Path::new(path.trim()));
+                modal.sqlite_pw_saved = false;
+                self.toasts.push(
+                    ToastKind::Info,
+                    "저장된 경량 파일 DB 암호를 보안 키체인에서 삭제했습니다.",
+                );
+                self.settings_modal = Some(modal);
+            }
+            SettingsAction::RemoveSyncDevice(device_name) => {
+                match self.repo.evict_sync_device(&device_name) {
+                    Ok(()) => {
+                        self.sync_devices = self.repo.list_sync_devices().unwrap_or_default();
+                        modal.registered_devices = self.sync_devices.clone();
+                        self.reload_cards();
+                        self.toasts.push(
+                            ToastKind::Info,
+                            format!("동기화 디바이스 '{device_name}' 항목을 제거했습니다."),
+                        );
+                    }
+                    Err(e) => self
+                        .toasts
+                        .push(ToastKind::Error, format!("디바이스 제거 실패: {e}")),
+                }
                 self.settings_modal = Some(modal);
             }
             SettingsAction::ConnectGoogleDrive {
@@ -4184,6 +4298,241 @@ impl VeridexApp {
         }
     }
 
+    fn render_db_password_modal(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(mut state) = self.db_password_modal.take() else {
+            return;
+        };
+        let mut keep_open = true;
+        let mut submitted = false;
+        let mut cancelled = false;
+        let need_confirm =
+            state.mode == FileDbPasswordMode::ChangePassword || !state.is_existing_encrypted;
+        let title = match state.mode {
+            FileDbPasswordMode::UnlockOrCreate if state.is_existing_encrypted => {
+                "경량 파일 DB 암호 입력"
+            }
+            FileDbPasswordMode::UnlockOrCreate => "경량 파일 DB 암호 설정",
+            FileDbPasswordMode::ChangePassword => "경량 파일 DB 암호 변경",
+        };
+        egui::Window::new(title)
+            .id(egui::Id::new("veridex_file_db_password_modal"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut keep_open)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("파일: {}", state.path.display()))
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "암호는 Windows 자격 증명 관리자에 안전하게 저장되어 다음부터 다시 묻지 않습니다.",
+                    )
+                    .size(11.0)
+                    .color(p.success),
+                );
+                if let Some(ref hint) = state.error_hint {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(hint).size(11.5).color(p.danger));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized([76.0, 20.0], egui::Label::new("암호"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.password)
+                            .password(true)
+                            .desired_width(280.0),
+                    );
+                });
+                if need_confirm {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([76.0, 20.0], egui::Label::new("암호 확인"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.confirm)
+                                .password(true)
+                                .desired_width(280.0),
+                        );
+                    });
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let ok_btn = egui::Button::new(
+                        RichText::new("확인").family(bold_family()).color(Color32::WHITE),
+                    )
+                    .fill(p.accent_navy);
+                    if ui.add(ok_btn).clicked() {
+                        submitted = true;
+                    }
+                    if ui.button("취소").clicked() {
+                        cancelled = true;
+                    }
+                });
+            });
+
+        if cancelled || !keep_open {
+            return;
+        }
+        if !submitted {
+            self.db_password_modal = Some(state);
+            return;
+        }
+
+        let pw = state.password.trim().to_string();
+        if pw.is_empty() {
+            state.error_hint = Some("암호를 입력해 주세요.".into());
+            self.db_password_modal = Some(state);
+            return;
+        }
+        if need_confirm && pw != state.confirm.trim() {
+            state.error_hint = Some("암호와 암호 확인이 일치하지 않습니다.".into());
+            self.db_password_modal = Some(state);
+            return;
+        }
+
+        match state.mode {
+            FileDbPasswordMode::UnlockOrCreate => {
+                let path = state.path.clone();
+                if state.is_existing_encrypted {
+                    match LightweightFileDb::open_or_create(&path, Some(&pw)) {
+                        Ok(_) => {
+                            let _ = store_file_db_password(&path, &pw);
+                            if let Some(modal) = self.settings_modal.as_mut() {
+                                modal.sqlite_pw_saved = true;
+                            }
+                            self.toasts.push(
+                                ToastKind::Success,
+                                "파일 DB 암호가 확인되어 보안 키체인에 저장되었습니다.",
+                            );
+                            if self.sync_settings.mode == SyncMode::SqliteFileDb {
+                                self.trigger_sync_with_options(None, Some(pw));
+                            }
+                        }
+                        Err(_) => {
+                            state.error_hint =
+                                Some("암호가 올바르지 않습니다. 다시 입력하세요.".into());
+                            state.password.clear();
+                            self.db_password_modal = Some(state);
+                        }
+                    }
+                } else {
+                    let _ = store_file_db_password(&path, &pw);
+                    if let Some(modal) = self.settings_modal.as_mut() {
+                        modal.sqlite_pw_saved = true;
+                    }
+                    self.toasts.push(
+                        ToastKind::Success,
+                        "새 암호가 보안 키체인에 저장되었습니다.",
+                    );
+                    if self.sync_settings.mode == SyncMode::SqliteFileDb {
+                        self.trigger_sync_with_options(None, Some(pw));
+                    }
+                }
+            }
+            FileDbPasswordMode::ChangePassword => {
+                let path = state.path.clone();
+                let current_pw = load_file_db_password(&path);
+                match LightweightFileDb::open_or_create(&path, current_pw.as_deref()) {
+                    Ok(mut fdb) => match fdb.change_password(Some(pw.clone())) {
+                        Ok(()) => {
+                            let _ = store_file_db_password(&path, &pw);
+                            if let Some(modal) = self.settings_modal.as_mut() {
+                                modal.sqlite_pw_saved = true;
+                            }
+                            self.toasts.push(
+                                ToastKind::Success,
+                                "경량 파일 DB 암호를 변경하고 보안 키체인에 갱신했습니다.",
+                            );
+                        }
+                        Err(e) => {
+                            state.error_hint = Some(format!("암호 변경 실패: {e}"));
+                            self.db_password_modal = Some(state);
+                        }
+                    },
+                    Err(e) => {
+                        state.error_hint = Some(format!("기존 파일 DB 열기 실패: {e}"));
+                        self.db_password_modal = Some(state);
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_device_limit_modal(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(mut state) = self.device_limit_modal.take() else {
+            return;
+        };
+        let mut keep_open = true;
+        let mut proceed = false;
+        let mut cancelled = false;
+        egui::Window::new("동기화 디바이스 한도 초과 (최대 5개)")
+            .id(egui::Id::new("veridex_device_limit_modal"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut keep_open)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "6번째 디바이스('{}')가 동기화를 요청했습니다.",
+                        state.incoming_device
+                    ))
+                    .family(bold_family())
+                    .size(13.0)
+                    .color(p.text_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "하나의 DB는 최대 5개의 디바이스 동기화 열만 관리합니다. 아래에서 삭제할 기존 디바이스를 선택하세요.",
+                    )
+                    .size(11.5)
+                    .color(p.text_muted),
+                );
+                ui.add_space(8.0);
+                for dev in &state.existing_devices {
+                    let label = format!(
+                        "{} ({}) — 최근 동기화 {}",
+                        dev.name,
+                        dev.column_name,
+                        dev.last_synced_at
+                            .with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                    );
+                    ui.radio_value(&mut state.selected_victim, dev.name.clone(), label);
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let ok_btn = egui::Button::new(
+                        RichText::new("선택한 디바이스 삭제 후 동기화 계속")
+                            .family(bold_family())
+                            .color(Color32::WHITE),
+                    )
+                    .fill(p.danger);
+                    if ui.add(ok_btn).clicked() && !state.selected_victim.is_empty() {
+                        proceed = true;
+                    }
+                    if ui.button("취소").clicked() {
+                        cancelled = true;
+                    }
+                });
+            });
+
+        if cancelled || !keep_open {
+            return;
+        }
+        if proceed {
+            let victim = state.selected_victim;
+            self.trigger_sync_with_options(Some(victim), None);
+        } else {
+            self.device_limit_modal = Some(state);
+        }
+    }
+
     fn render_delete_confirm(&mut self, ctx: &egui::Context, p: Palette) {
         let Some(target_id) = self.delete_confirm_id.clone() else {
             return;
@@ -4402,6 +4751,8 @@ impl eframe::App for VeridexApp {
         self.render_viewer_modal(ctx, p);
         self.render_crop_inspector(ctx, p);
         self.render_settings_modal(ctx, p);
+        self.render_db_password_modal(ctx, p);
+        self.render_device_limit_modal(ctx, p);
         self.render_onboarding(ctx, p);
         self.render_duplicate_confirm(ctx, p);
         self.render_delete_confirm(ctx, p);

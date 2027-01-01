@@ -7,9 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
-use veridex_core::{merge_cards, BusinessCard, IndexEntry};
+use veridex_core::{
+    device_column_name, merge_cards, BusinessCard, IndexEntry, SyncDeviceSlot, MAX_SYNC_DEVICES,
+};
 
-use crate::error::Result;
+use crate::error::{Result, SyncError};
 use crate::local_db::LocalRepository;
 use crate::remote::RemoteBackend;
 
@@ -58,15 +60,96 @@ impl SyncReport {
 /// - New remote cards are hydrated locally along with all image assets.
 /// - Concurrent edits on PC & mobile are merged via `merge_cards` (lossless memo ID-union).
 /// - Unchanged assets are skipped via SHA-256 comparison inside `RemoteBackend`.
+///
+/// Runs a full bidirectional delta sync between `repo` and `remote` using default device `"PC"`.
 pub async fn sync_with_remote(
     repo: &mut LocalRepository,
     remote: &RemoteBackend,
 ) -> Result<SyncReport> {
+    sync_with_remote_for_device(repo, remote, "PC", None).await
+}
+
+/// Runs a full bidirectional delta sync between `repo` and `remote` for a specific device name,
+/// enforcing the max-5 sync device limit (`is_<Device>` columns & JSON flags).
+pub async fn sync_with_remote_for_device(
+    repo: &mut LocalRepository,
+    remote: &RemoteBackend,
+    device_name: &str,
+    evict_device: Option<&str>,
+) -> Result<SyncReport> {
     let mut report = SyncReport::default();
+    let clean_device = if device_name.trim().is_empty() {
+        "PC"
+    } else {
+        device_name.trim()
+    };
 
     let remote_index_existed = remote.read_index().await?;
     let had_index = remote_index_existed.is_some();
     let mut index = remote_index_existed.unwrap_or_default();
+
+    // Reconcile registered devices (max 5 slots)
+    let mut devices = index.devices.clone();
+    for ld in repo.list_sync_devices()? {
+        if !devices
+            .iter()
+            .any(|d| d.name.eq_ignore_ascii_case(&ld.name))
+            && devices.len() < MAX_SYNC_DEVICES
+        {
+            devices.push(ld);
+        }
+    }
+
+    let mut evicted_col: Option<String> = None;
+    if let Some(victim) = evict_device.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(pos) = devices
+            .iter()
+            .position(|d| d.name.eq_ignore_ascii_case(victim))
+        {
+            let removed = devices.remove(pos);
+            evicted_col = Some(removed.column_name);
+            report.index_updated = true;
+        }
+    }
+
+    let now = Utc::now();
+    let current_col = if let Some(slot) = devices
+        .iter_mut()
+        .find(|d| d.name.eq_ignore_ascii_case(clean_device))
+    {
+        slot.last_synced_at = now;
+        slot.column_name.clone()
+    } else if devices.len() >= MAX_SYNC_DEVICES {
+        return Err(SyncError::DeviceLimitReached {
+            incoming_device: clean_device.to_string(),
+            existing_devices: devices,
+        });
+    } else {
+        let base_col = device_column_name(clean_device);
+        let mut col = base_col.clone();
+        let mut suffix = 2usize;
+        while devices.iter().any(|d| d.column_name == col) {
+            col = format!("{base_col}_{suffix}");
+            suffix += 1;
+        }
+        devices.push(SyncDeviceSlot {
+            name: clean_device.to_string(),
+            column_name: col.clone(),
+            registered_at: now,
+            last_synced_at: now,
+        });
+        report.index_updated = true;
+        col
+    };
+
+    if let Some(ref vc) = evicted_col {
+        for entry in &mut index.entries {
+            entry.device_sync_flags.remove(vc);
+        }
+        repo.strip_device_flag_from_all_cards(vc)?;
+    }
+    index.devices = devices.clone();
+    repo.reconcile_sync_devices(&devices)?;
 
     let local_cards: BTreeMap<String, BusinessCard> = repo
         .list_all_cards_including_deleted()?
@@ -93,14 +176,12 @@ pub async fn sync_with_remote(
         match (local_opt, remote_opt) {
             // Case 1: Only exists locally -> push card + assets to remote
             (Some(local_card), None) => {
-                let meta = repo.get_sync_meta(&card_id)?;
-                let hash = meta
-                    .as_ref()
-                    .map(|m| m.content_hash.clone())
-                    .unwrap_or_default();
-                remote.upload_card_and_assets(repo, local_card).await?;
-                repo.mark_synced(&card_id, local_card.revision, &hash)?;
-                index.upsert_entry(index_entry_from(local_card, hash));
+                let mut card = local_card.clone();
+                card.device_sync_flags.insert(current_col.clone(), true);
+                let hash = repo.upsert_card(&card, false)?;
+                remote.upload_card_and_assets(repo, &card).await?;
+                repo.mark_synced(&card_id, card.revision, &hash)?;
+                index.upsert_entry(index_entry_from(&card, hash));
                 report.pushed += 1;
                 report.index_updated = true;
             }
@@ -108,16 +189,16 @@ pub async fn sync_with_remote(
             // Case 2: Only exists remotely -> pull card + assets into local DB
             (None, Some(remote_entry)) => {
                 match remote.download_card_and_assets(repo, &card_id).await {
-                    Ok(downloaded) => {
-                        let hash = if !remote_entry.content_hash.is_empty() {
-                            remote_entry.content_hash.clone()
-                        } else {
-                            repo.get_sync_meta(&card_id)?
-                                .map(|m| m.content_hash)
-                                .unwrap_or_default()
-                        };
+                    Ok(mut downloaded) => {
+                        downloaded
+                            .device_sync_flags
+                            .insert(current_col.clone(), true);
+                        let hash = repo.upsert_card(&downloaded, false)?;
+                        remote.write_card_json(&downloaded).await?;
                         repo.mark_synced(&card_id, downloaded.revision, &hash)?;
+                        index.upsert_entry(index_entry_from(&downloaded, hash));
                         report.pulled += 1;
+                        report.index_updated = true;
                     }
                     Err(_) if remote_entry.is_deleted => {
                         // Tombstone entry whose payload was pruned remotely
@@ -149,50 +230,109 @@ pub async fn sync_with_remote(
                 let remote_changed = remote_entry.revision > local_remote_rev
                     || (!remote_entry.content_hash.is_empty()
                         && remote_entry.content_hash != *baseline_hash);
+                let needs_device_flag = !local_card
+                    .device_sync_flags
+                    .get(&current_col)
+                    .copied()
+                    .unwrap_or(false)
+                    || !remote_entry
+                        .device_sync_flags
+                        .get(&current_col)
+                        .copied()
+                        .unwrap_or(false);
 
-                if !local_dirty && !remote_changed {
+                if !local_dirty && !remote_changed && !needs_device_flag {
                     report.skipped += 1;
                     continue;
                 }
 
+                if !local_dirty && !remote_changed && needs_device_flag {
+                    let mut card = local_card.clone();
+                    for (k, &v) in &remote_entry.device_sync_flags {
+                        let e = card.device_sync_flags.entry(k.clone()).or_insert(false);
+                        *e |= v;
+                    }
+                    if let Some(ref vc) = evicted_col {
+                        card.device_sync_flags.remove(vc);
+                    }
+                    card.device_sync_flags.insert(current_col.clone(), true);
+                    let hash = repo.upsert_card(&card, false)?;
+                    remote.write_card_json(&card).await?;
+                    repo.mark_synced(&card_id, card.revision, &hash)?;
+                    index.upsert_entry(index_entry_from(&card, hash));
+                    report.skipped += 1;
+                    report.index_updated = true;
+                    continue;
+                }
+
                 if local_dirty && !remote_changed {
-                    remote.upload_card_and_assets(repo, local_card).await?;
-                    repo.mark_synced(&card_id, local_card.revision, &local_hash)?;
-                    index.upsert_entry(index_entry_from(local_card, local_hash));
+                    let mut card = local_card.clone();
+                    for (k, &v) in &remote_entry.device_sync_flags {
+                        let e = card.device_sync_flags.entry(k.clone()).or_insert(false);
+                        *e |= v;
+                    }
+                    if let Some(ref vc) = evicted_col {
+                        card.device_sync_flags.remove(vc);
+                    }
+                    card.device_sync_flags.insert(current_col.clone(), true);
+                    let hash = repo.upsert_card(&card, false)?;
+                    remote.upload_card_and_assets(repo, &card).await?;
+                    repo.mark_synced(&card_id, card.revision, &hash)?;
+                    index.upsert_entry(index_entry_from(&card, hash));
                     report.pushed += 1;
                     report.index_updated = true;
                     continue;
                 }
 
                 if !local_dirty && remote_changed {
-                    let downloaded = remote.download_card_and_assets(repo, &card_id).await?;
-                    let new_hash = if !remote_entry.content_hash.is_empty() {
-                        remote_entry.content_hash.clone()
-                    } else {
-                        repo.get_sync_meta(&card_id)?
-                            .map(|m| m.content_hash)
-                            .unwrap_or_default()
-                    };
+                    let mut downloaded = remote.download_card_and_assets(repo, &card_id).await?;
+                    for (k, &v) in &local_card.device_sync_flags {
+                        let e = downloaded
+                            .device_sync_flags
+                            .entry(k.clone())
+                            .or_insert(false);
+                        *e |= v;
+                    }
+                    if let Some(ref vc) = evicted_col {
+                        downloaded.device_sync_flags.remove(vc);
+                    }
+                    downloaded
+                        .device_sync_flags
+                        .insert(current_col.clone(), true);
+                    let new_hash = repo.upsert_card(&downloaded, false)?;
+                    remote.write_card_json(&downloaded).await?;
                     repo.mark_synced(&card_id, downloaded.revision, &new_hash)?;
+                    index.upsert_entry(index_entry_from(&downloaded, new_hash));
                     report.pulled += 1;
+                    report.index_updated = true;
                     continue;
                 }
 
                 // Both local and remote changed -> lossless deterministic merge
                 let Some(remote_card) = remote.read_card_json(&card_id).await? else {
-                    remote.upload_card_and_assets(repo, local_card).await?;
-                    repo.mark_synced(&card_id, local_card.revision, &local_hash)?;
-                    index.upsert_entry(index_entry_from(local_card, local_hash));
+                    let mut card = local_card.clone();
+                    card.device_sync_flags.insert(current_col.clone(), true);
+                    let hash = repo.upsert_card(&card, false)?;
+                    remote.upload_card_and_assets(repo, &card).await?;
+                    repo.mark_synced(&card_id, card.revision, &hash)?;
+                    index.upsert_entry(index_entry_from(&card, hash));
                     report.pushed += 1;
                     report.index_updated = true;
                     continue;
                 };
 
                 let outcome = merge_cards(local_card, &remote_card);
-                let merged = outcome.card;
+                let mut merged = outcome.card;
+                if let Some(ref vc) = evicted_col {
+                    merged.device_sync_flags.remove(vc);
+                }
+                merged.device_sync_flags.insert(current_col.clone(), true);
 
                 // Hydrate any assets referenced by the merged card that are missing locally
                 for filename in merged.assets.all_filenames() {
+                    if filename == "background.png" {
+                        continue;
+                    }
                     if repo.asset_path(&card_id, filename).is_none() {
                         if let Some(bytes) = remote.read_asset(&card_id, filename).await? {
                             repo.save_asset(&card_id, filename, &bytes)?;
@@ -235,6 +375,7 @@ fn index_entry_from(card: &BusinessCard, content_hash: String) -> IndexEntry {
         content_hash,
         name: card.profile.name.clone(),
         company: card.profile.company.clone(),
+        device_sync_flags: card.device_sync_flags.clone(),
     }
 }
 

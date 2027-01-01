@@ -3,6 +3,25 @@
 All notable changes to **VERIDEX** (*Executive Business Card & Relationship Index*) will be documented in this file.
 Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) starting at `0.0.1`.
 
+## [1.2.7] - 2027-01-01
+### 추가 · 변경 · 제거
+- **명함 배경 이미지 적용 기능 제거** (`veridex-pc/src/card_visual.rs`, `crop_editor.rs`, `form_modal.rs`, `app.rs`, `onboarding.rs`)
+  - 추출 품질 편차가 큰 `background.png` 배경 이미지 렌더링·저장·재추출 UI(`배경 그래픽 강조`, `배경 재추출`, `background.png` 미리보기)를 제거하고, 상세 헤더를 명함 주조색·보조색 기반 GPU 그라데이션 렌더링으로 단순화·고도화
+  - 기존 `card.json` Schema v1 하위 호환성 유지(기존 `assets.background` 필드가 있어도 오류 없이 열람)
+- **경량 파일 DB (암호화 SQLite 단일 파일 `.vdxdb` / `.sqlite`) 옵션 추가** (`veridex-sync/src/file_db.rs`, `secrets.rs`, `veridex-pc/src/settings_modal.rs`, `async_bus.rs`, `app.rs`)
+  - **설정 → 저장 / 동기화** 탭에 기존 로컬 전용 / Google Drive 폴더 / Google Drive API와 함께 **`경량 파일 DB (암호화 SQLite 단일 파일 .vdxdb / .sqlite)`** 옵션 추가
+  - **PBKDF2-HMAC-SHA256 (210,000회) + AES-256-GCM** 메모리 내 암호화/복호화 적용(`rusqlite` `serialize` 기능 사용 — 평문 임시 DB 파일을 디스크에 생성하지 않음, 헤더 `VDXSQL01`)
+  - 최초 접속/생성 시 암호 입력·설정 모달 표시 후 **Windows 자격 증명 관리자(OS 보안 키체인)**에 경로 해시(`sqlite_file_db_pw_<hash>`)로 암호를 안전 저장해 이후 자동 접속 지원(`[암호 변경...]`, `[저장된 암호 삭제]` 제공)
+- **최대 5개 디바이스 동기화 추적(`is_<Device>`) 및 6번째 디바이스 교체 UI 추가** (`veridex-core`, `veridex-sync/src/local_db.rs`, `sync_engine.rs`, `file_db.rs`, `veridex-pc`)
+  - `sync_devices` 테이블 및 `card_device_sync` 동적 열(`is_PC`, `is_Mobile` 등, **최대 5개 열**)과 `card.json` / `index.json`의 `device_sync_flags`·`devices` 연동 (충돌 병합 시 논리 OR 합집합으로 동기화 체크 보존)
+  - 6번째 디바이스가 동기화를 요청하면 기존 5개 디바이스 목록을 표시하고 삭제할 디바이스를 선택하게 하는 **`동기화 디바이스 한도 초과 (최대 5개)`** 모달 추가
+  - 설정의 **`동기화 디바이스 관리`** 및 상세 보기 하단 **`동기화 디바이스: ☑ is_PC ...`** 배지 제공
+- **로컬 우선 안전 저장 및 동기화 시 Google Drive 경로 탐색 강화** (`veridex-sync/src/gdrive.rs`, `folder_remote.rs`, `async_bus.rs`)
+  - Google Drive / 경량 파일 DB 동기화를 사용하더라도 모든 명함은 항상 로컬 DB에 우선 안전 저장
+  - 상단 **`[동기화]`** 버튼 클릭 시 Google Drive API 중첩 경로(`resolve_or_create_folder_path`, 예: `업무/Veridex`)를 탐색·해석하여 동기화하고, 로컬 폴더 모드에 **`[Google Drive 경로 자동 탐색]`** 버튼(`detect_google_drive_desktop_dir`) 추가
+- 암호화 파일 DB 왕복·오암호·암호 변경, 최대 5개 디바이스 열 제한 및 6번째 디바이스 교체, `device_column_name`, `device_sync_flags` 합집합 병합 단위 테스트 추가
+- `releases/v1.2.7/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+
 ## [1.2.6] - 2027-01-01
 ### 추가 및 개선
 - **명함 오버레이 투명도 전역 설정 옵션 추가** (`veridex-pc/src/card_visual.rs`, `settings_modal.rs`, `app.rs`)

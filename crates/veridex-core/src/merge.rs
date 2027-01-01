@@ -83,6 +83,18 @@ pub fn merge_cards(local: &BusinessCard, remote: &BusinessCard) -> MergeOutcome 
             .or_else(|| remote.assets.original_front.clone());
     }
 
+    // Logical OR union for multi-device sync flags (preserve every true checkmark)
+    let mut flags = BTreeMap::new();
+    for (k, &v) in local
+        .device_sync_flags
+        .iter()
+        .chain(remote.device_sync_flags.iter())
+    {
+        let entry = flags.entry(k.clone()).or_insert(false);
+        *entry |= v;
+    }
+    merged.device_sync_flags = flags;
+
     merged.revision = local.revision.max(remote.revision) + 1;
     merged.created_at = local.created_at.min(remote.created_at);
     merged.updated_at = local.updated_at.max(remote.updated_at).max(Utc::now());
@@ -143,5 +155,26 @@ mod tests {
         assert_eq!(outcome.memos_added_from_remote, 1);
         assert_eq!(outcome.memos_updated_from_remote, 1);
         assert_eq!(outcome.card.important_memo_count(), 2);
+    }
+
+    #[test]
+    fn merge_cards_unions_device_sync_flags() {
+        let mut pc = BusinessCard::new(ContactProfile {
+            name: "이민수".into(),
+            company: "샘플".into(),
+            ..Default::default()
+        });
+        pc.device_sync_flags.insert("is_PC".into(), true);
+        pc.device_sync_flags.insert("is_Mobile".into(), false);
+
+        let mut mobile = pc.clone();
+        mobile.device_sync_flags.insert("is_PC".into(), false);
+        mobile.device_sync_flags.insert("is_Mobile".into(), true);
+        mobile.device_sync_flags.insert("is_Tablet".into(), true);
+
+        let merged = merge_cards(&pc, &mobile).card;
+        assert_eq!(merged.device_sync_flags.get("is_PC"), Some(&true));
+        assert_eq!(merged.device_sync_flags.get("is_Mobile"), Some(&true));
+        assert_eq!(merged.device_sync_flags.get("is_Tablet"), Some(&true));
     }
 }

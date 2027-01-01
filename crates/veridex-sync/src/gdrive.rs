@@ -167,6 +167,31 @@ impl GoogleDriveClient {
         }
     }
 
+    /// Walks (and creates if missing) a nested Drive folder path such as `"Veridex"` or
+    /// `"업무/Veridex"`, returning the leaf folder metadata.
+    pub async fn resolve_or_create_folder_path(&self, path: &str) -> Result<DriveFileMeta> {
+        let segments: Vec<&str> = path
+            .split(['/', '\\'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let effective = if segments.is_empty() {
+            vec!["Veridex"]
+        } else {
+            segments
+        };
+        let mut parent_id: Option<String> = None;
+        let mut current: Option<DriveFileMeta> = None;
+        for seg in effective {
+            let meta = self
+                .find_or_create_folder(seg, parent_id.as_deref())
+                .await?;
+            parent_id = Some(meta.id.clone());
+            current = Some(meta);
+        }
+        current.ok_or_else(|| SyncError::Remote("Drive 폴더 경로 해석 실패".into()))
+    }
+
     /// Downloads raw file bytes from Google Drive.
     pub async fn download_bytes(&self, file_id: &str) -> Result<Vec<u8>> {
         let resp = self

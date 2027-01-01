@@ -373,7 +373,6 @@ impl BatchModalState {
         draft.extracted_logo = res.logo;
         draft.portrait_dirty = res.portrait.is_some();
         draft.extracted_portrait = res.portrait;
-        draft.extracted_background = Some(res.background);
         draft.logo_bbox = res.logo_bbox.map(|r| r.to_bbox());
         draft.portrait_bbox = res.portrait_bbox.map(|r| r.to_bbox());
 

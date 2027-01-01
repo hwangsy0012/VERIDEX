@@ -2,10 +2,8 @@
 //! and mandatory dual `[Logo Image] + [Company Text]` output.
 
 use egui::epaint::{Mesh, Vertex};
-use egui::{
-    Color32, CornerRadius, Margin, Pos2, RichText, Shape, Stroke, TextureHandle, TextureId, Vec2,
-};
-use veridex_core::{is_dark_hex, parse_hex_rgb, BackgroundType, BusinessCard};
+use egui::{Color32, CornerRadius, Margin, Pos2, RichText, Shape, Stroke, TextureHandle, Vec2};
+use veridex_core::{is_dark_hex, parse_hex_rgb, BusinessCard};
 
 use crate::fonts::{bold_family, extrabold_family};
 use crate::theme::Palette;
@@ -66,46 +64,6 @@ fn rounded_rect_points(rect: egui::Rect, radius: f32, segs: usize) -> Vec<Pos2> 
         }
     }
     pts
-}
-
-/// Builds a GPU triangle-fan UV mesh clipping a texture cleanly inside a rounded rectangle.
-pub fn build_rounded_image_shape(
-    rect: egui::Rect,
-    radius: f32,
-    texture_id: TextureId,
-    tint: Color32,
-) -> Shape {
-    let perimeter = rounded_rect_points(rect, radius, 8);
-    let mut mesh = Mesh::with_texture(texture_id);
-    let w = rect.width().max(1.0);
-    let h = rect.height().max(1.0);
-
-    let to_uv = |p: Pos2| -> Pos2 {
-        Pos2::new(
-            ((p.x - rect.left()) / w).clamp(0.0, 1.0),
-            ((p.y - rect.top()) / h).clamp(0.0, 1.0),
-        )
-    };
-
-    let center = rect.center();
-    mesh.vertices.push(Vertex {
-        pos: center,
-        uv: to_uv(center),
-        color: tint,
-    });
-    for p in &perimeter {
-        mesh.vertices.push(Vertex {
-            pos: *p,
-            uv: to_uv(*p),
-            color: tint,
-        });
-    }
-    let n = perimeter.len() as u32;
-    for i in 0..n {
-        let next = (i + 1) % n;
-        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + next]);
-    }
-    Shape::mesh(mesh)
 }
 
 /// Builds a smooth GPU vertex-colored directional linear gradient inside a rounded rectangle.
@@ -245,22 +203,14 @@ pub const MAX_OVERLAY_OPACITY: f32 = 0.85;
 pub const DEFAULT_GLOBAL_OVERLAY_OPACITY: f32 = 0.25;
 
 /// Resolves the effective header readability scrim opacity.
-/// When `emphasize_background` is enabled, returns `0.0`.
-/// Otherwise uses `global_override` when enabled, or falls back to `card_opacity`, clamped to `0.0..=0.85`.
-pub fn resolve_effective_overlay_opacity(
-    card_opacity: f32,
-    global_override: Option<f32>,
-    emphasize_background: bool,
-) -> f32 {
-    if emphasize_background {
-        return 0.0;
-    }
+/// Uses `global_override` when enabled, or falls back to `card_opacity`, clamped to `0.0..=0.85`.
+pub fn resolve_effective_overlay_opacity(card_opacity: f32, global_override: Option<f32>) -> f32 {
     global_override
         .unwrap_or(card_opacity)
         .clamp(0.0, MAX_OVERLAY_OPACITY)
 }
 
-/// Renders the rich executive card visual header with GPU rounded texture/gradient background
+/// Renders the rich executive card visual header with GPU rounded gradient background
 /// and WCAG auto-contrast readability scrim. When `show_foreign` is `true` and the card has
 /// foreign/back-side details, displays the foreign-language header with a subtle badge.
 #[allow(clippy::too_many_arguments)]
@@ -269,8 +219,6 @@ pub fn render_executive_card_header(
     card: &BusinessCard,
     logo_tex: Option<&TextureHandle>,
     portrait_tex: Option<&TextureHandle>,
-    bg_tex: Option<&TextureHandle>,
-    emphasize_background: bool,
     global_overlay_opacity: Option<f32>,
     show_foreign: bool,
     p: Palette,
@@ -445,35 +393,19 @@ pub fn render_executive_card_header(
         });
 
     let card_rect = frame_resp.response.rect;
-    let bg_shape = match (card.visual_theme.background_type, bg_tex) {
-        (BackgroundType::Pattern | BackgroundType::Texture, Some(tex)) => {
-            build_rounded_image_shape(card_rect, radius, tex.id(), Color32::WHITE)
-        }
-        (BackgroundType::Gradient, _) => build_rounded_gradient_shape(
-            card_rect,
-            radius,
-            primary,
-            secondary,
-            card.visual_theme.gradient_angle_deg,
-        ),
-        (_, Some(tex)) if card.assets.background.is_some() => {
-            build_rounded_image_shape(card_rect, radius, tex.id(), Color32::WHITE)
-        }
-        _ => build_rounded_gradient_shape(
-            card_rect,
-            radius,
-            primary,
-            lerp_color(primary, secondary, 0.45),
-            card.visual_theme.gradient_angle_deg,
-        ),
-    };
+    let bg_shape = build_rounded_gradient_shape(
+        card_rect,
+        radius,
+        primary,
+        lerp_color(primary, secondary, 0.55),
+        card.visual_theme.gradient_angle_deg,
+    );
     ui.painter().set(bg_idx, bg_shape);
 
-    // WCAG auto-contrast readability scrim layered over complex textures/patterns
+    // WCAG auto-contrast readability scrim layered over the card theme gradient
     let eff_opacity = resolve_effective_overlay_opacity(
         card.visual_theme.overlay_opacity,
         global_overlay_opacity,
-        emphasize_background,
     );
     if eff_opacity > 0.01 {
         let alpha = (eff_opacity * 255.0).round() as u8;
@@ -505,15 +437,11 @@ mod tests {
 
     #[test]
     fn resolves_effective_overlay_opacity_with_global_override_and_clamping() {
-        assert!((resolve_effective_overlay_opacity(0.32, None, false) - 0.32).abs() < 1e-6);
-        assert!((resolve_effective_overlay_opacity(0.32, Some(0.55), false) - 0.55).abs() < 1e-6);
+        assert!((resolve_effective_overlay_opacity(0.32, None) - 0.32).abs() < 1e-6);
+        assert!((resolve_effective_overlay_opacity(0.32, Some(0.55)) - 0.55).abs() < 1e-6);
+        assert_eq!(resolve_effective_overlay_opacity(-0.4, None), 0.0);
         assert_eq!(
-            resolve_effective_overlay_opacity(0.32, Some(0.55), true),
-            0.0
-        );
-        assert_eq!(resolve_effective_overlay_opacity(-0.4, None, false), 0.0);
-        assert_eq!(
-            resolve_effective_overlay_opacity(0.2, Some(1.5), false),
+            resolve_effective_overlay_opacity(0.2, Some(1.5)),
             MAX_OVERLAY_OPACITY
         );
     }
