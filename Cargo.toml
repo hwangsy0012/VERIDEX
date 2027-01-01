@@ -6,6 +6,7 @@ members = [
     "crates/veridex-sync",
     "crates/veridex-pc",
     "crates/veridex-setup",
+    "crates/veridex-ffi",
 ]
 
 [workspace.package]
@@ -60,6 +61,9 @@ imageproc = "0.25"
 rfd = "0.15"
 arboard = "3"
 open = "5"
+
+# Mobile JNI Bridge
+jni = "0.21"
 
 # Testing
 tempfile = "3"

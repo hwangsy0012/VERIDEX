@@ -1,0 +1,1 @@
+df8cea52ab8997f3eb2ac12726f41c997b583d29257fc68c228379470b725a1f  VERIDEX-v1.2.7-android-arm64.apk

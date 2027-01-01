@@ -1,0 +1,31 @@
+[package]
+name = "veridex-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared mobile FFI engine and panic-safe Android JNI bridge for VERIDEX"
+
+[lib]
+name = "veridex_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+veridex-core.workspace = true
+veridex-vision.workspace = true
+veridex-sync.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+chrono.workspace = true
+base64.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

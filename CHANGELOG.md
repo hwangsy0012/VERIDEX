@@ -21,6 +21,16 @@ Versioning follows `Major.Minor.Patch` (`메이저.마이너.그외사항`) star
   - 상단 **`[동기화]`** 버튼 클릭 시 Google Drive API 중첩 경로(`resolve_or_create_folder_path`, 예: `업무/Veridex`)를 탐색·해석하여 동기화하고, 로컬 폴더 모드에 **`[Google Drive 경로 자동 탐색]`** 버튼(`detect_google_drive_desktop_dir`) 추가
 - 암호화 파일 DB 왕복·오암호·암호 변경, 최대 5개 디바이스 열 제한 및 6번째 디바이스 교체, `device_column_name`, `device_sync_flags` 합집합 병합 단위 테스트 추가
 - `releases/v1.2.7/` 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 갱신
+- **안드로이드(Android) 앱 추가 (`VERIDEX-v1.2.7-android-arm64.apk`, Galaxy S23 Ultra 최적화)** (`crates/veridex-ffi/`, `android/`, `scripts/setup-android-env.ps1`, `scripts/build-android.ps1`)
+  - **모노레포 공용 코어 + Kotlin/Jetpack Compose(Material 3) 하이브리드 아키텍처**: `crates/veridex-ffi/`를 통해 기존 Rust 코어(`veridex-core`, `veridex-vision`, `veridex-sync`)를 패닉 안전 JNI 브리지(`libveridex_ffi.so`, `arm64-v8a`)로 그대로 공유하여 PC `v1.2.7`과 `.vdxdb` 암호화 SQLite, `card.json`/`index.json`, `is_<Device>` 5개 디바이스 열, 검색·병합·내보내기 100% 호환
+  - **핵심 화면 및 모바일 UX 완비**:
+    - **명함 목록**: FTS5·한글 초성(`ㅎㄱㄷ`)·전화번호·메모 통합 검색, 복합 필터(중요 메모/회사/태그/색상), 정렬, `[로고]+[회사명]` 동시 출력, **길게 누르기(Long-press) 하단 액션 시트**(PC 우클릭 메뉴 대응: 편집/원본 보기/영역·테마 보정/앞·뒷면 재추출/vCard·CSV 공유/연락처 복사/A4 인쇄·PDF/삭제)
+    - **상세 열람**: `background.png` 제거 후 깔끔한 GPU 테마 그라데이션 헤더, 전역/개별 오버레이 슬라이더(`0%~85%`), 한국어↔외국어 토글, `is_<Device>` 동기화 디바이스 배지, 13+ 확장 필드 원탭 전화/문자/이메일/웹/복사/연락처 앱 저장, 앞·뒷면 대형 원본 미리보기, 인적사항 아래 누적 메모 & 중요 체크박스(**Bold** + 앰버 강조 바)
+    - **등록·편집·촬영**: Galaxy S23 Ultra용 **CameraX** 고화질 촬영(9:5 가이드 프레임, 탭 초점, 플래시, 앞/뒷면 전환, EXIF 자동 회전), 갤러리/PDF(`PdfRenderer`), `ACTION_SEND`/`ACTION_SEND_MULTIPLE` 공유 인텐트 수신, **Gemini Helium AI + 온디바이스 Google ML Kit 한국어·영문 OCR 자동 폴백**, 중복 감지·병합 모달
+    - **일괄 스캔·PDF**: 복수 이미지/다중 페이지 PDF 지원, **`일괄 처리 정밀 모드 (AI 시트 정밀 분할·추출)`** 토글 및 로컬 최대 12장 자동 분할 폴백, 90° 회전 후 재추출, 뒷면 첨부
+    - **원본 뷰어 및 영역·테마 보정**: 핀치 줌(`1x~3.5x`), 90° 회전 저장, 로고·인물 수동 영역 이동/크기 조정, 투명 로고 배경 제거, 스포이트 색상 추출, 자동 투시·수평 보정(단색/그라디언트 스타일)
+    - **설정·동기화·보안**: **`[외부 AI 연결 확인]`** 진단 카드, **Android Keystore(`EncryptedSharedPreferences`)** 기반 API 키·OAuth 토큰·`.vdxdb` 암호 보안 저장, 로컬 우선 저장 보장, SAF(`content://`) 경량 암호화 파일 DB(`.vdxdb`/`.sqlite`) 스테이징·원자적 되쓰기 동기화, 최대 5개 디바이스 슬롯 및 6번째 디바이스 교체 다이얼로그, 전역 오버레이 투명도 설정(`0%~85%` + 일괄 기록), CSV/vCard/ZIP 백업·복원 및 A4 HTML 인쇄/PDF(`WebView` + `PrintManager`)
+  - **빌드·검증**: `veridex-vision` Android 미사용 임포트 경고 정리(`#[cfg(windows)]`), `veridex-sync` 데스크톱 전용 의존성(`keyring`, `tiny_http`, `open`) 조건부 분리, `scripts/build-android.ps1` 임시 ASCII `subst` 드라이브 자동 매핑(Windows NDK `ld.lld` 한글 경로 우회), 서명 APK 및 SHA-256 체크섬(`VERIDEX-v1.2.7-android-arm64-SHA256SUMS.txt`) 산출
 
 ## [1.2.6] - 2027-01-01
 ### 추가 및 개선

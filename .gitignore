@@ -1,4 +1,12 @@
 .rust-env/
+.android-env/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/
+*.jks
+*.keystore
 target/
 dist/
 local_data/

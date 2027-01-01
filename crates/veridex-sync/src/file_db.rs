@@ -36,6 +36,20 @@ const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const HEADER_LEN: usize = MAGIC.len() + 4 + SALT_LEN + NONCE_LEN;
 
+/// Derives a stable, path-scoped credential vault account key for a lightweight SQLite file DB password.
+/// Shared across Windows Credential Manager and Android Keystore backends.
+pub fn file_db_password_account(path: &Path) -> String {
+    let normalized = path
+        .canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    #[cfg(windows)]
+    let normalized = normalized.to_lowercase();
+    let digest = sha256_hex(normalized.as_bytes());
+    format!("sqlite_file_db_pw_{}", &digest[..16])
+}
+
 /// Format inspection state for a candidate lightweight file DB path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileDbStatus {

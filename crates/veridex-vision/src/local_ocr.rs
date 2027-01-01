@@ -3,7 +3,9 @@
 use image::DynamicImage;
 
 use crate::assets::detect_and_extract_assets;
-use crate::ocr::{ExtractionResult, OcrLine, OcrWord};
+#[cfg(windows)]
+use crate::ocr::OcrWord;
+use crate::ocr::{ExtractionResult, OcrLine};
 use crate::parser::parse_ocr_lines;
 use crate::preprocess::auto_rectify;
 use crate::theme::analyze_visual_theme;
@@ -359,6 +361,38 @@ pub fn extract_local(raw_image: &DynamicImage) -> ExtractionResult {
     }
 }
 
+/// Runs the shared VERIDEX profile parser, visual theme analyzer, and logo/portrait extractor
+/// using OCR lines supplied by a platform-native engine (e.g., Android ML Kit Korean+Latin).
+pub fn extract_with_external_ocr_lines(
+    raw_image: &DynamicImage,
+    ocr_lines: Vec<OcrLine>,
+) -> ExtractionResult {
+    let text_rects: Vec<NormRect> = ocr_lines
+        .iter()
+        .map(|l| l.rect)
+        .filter(|r| r.area() > 0.0001)
+        .collect();
+
+    let visual_theme = analyze_visual_theme(raw_image, &text_rects);
+    let assets = detect_and_extract_assets(raw_image, &text_rects, None, None);
+    let profile = parse_ocr_lines(&ocr_lines);
+
+    ExtractionResult {
+        rectified_image: raw_image.clone(),
+        profile,
+        visual_theme,
+        logo: assets.logo,
+        logo_bbox: assets.logo_bbox,
+        portrait: assets.portrait,
+        portrait_bbox: assets.portrait_bbox,
+        background: assets.background,
+        ocr_lines,
+        used_ai: false,
+        fallback_notice: None,
+        ai_usage: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use image::{Rgba, RgbaImage};
@@ -428,5 +462,43 @@ mod tests {
             "unexpected OCR text: {joined:?}"
         );
         assert!(lines.iter().any(|l| l.rect.area() > 0.001));
+    }
+
+    #[test]
+    fn extract_with_external_ocr_lines_parses_korean_card_and_theme() {
+        let canvas = RgbaImage::from_pixel(900, 500, Rgba([27, 46, 75, 255]));
+        let lines = vec![
+            OcrLine {
+                text: "(주)베리덱스".into(),
+                rect: NormRect::new(0.08, 0.12, 0.35, 0.08),
+                words: Vec::new(),
+            },
+            OcrLine {
+                text: "홍길동".into(),
+                rect: NormRect::new(0.08, 0.36, 0.24, 0.12),
+                words: Vec::new(),
+            },
+            OcrLine {
+                text: "전략기획본부 수석연구원".into(),
+                rect: NormRect::new(0.08, 0.50, 0.42, 0.07),
+                words: Vec::new(),
+            },
+            OcrLine {
+                text: "010-1234-5678".into(),
+                rect: NormRect::new(0.08, 0.65, 0.32, 0.06),
+                words: Vec::new(),
+            },
+            OcrLine {
+                text: "hong@veridex.co.kr".into(),
+                rect: NormRect::new(0.08, 0.74, 0.38, 0.06),
+                words: Vec::new(),
+            },
+        ];
+        let res = extract_with_external_ocr_lines(&DynamicImage::ImageRgba8(canvas), lines);
+        assert!(!res.used_ai);
+        assert_eq!(res.profile.name, "홍길동");
+        assert!(res.profile.company.contains("베리덱스"));
+        assert!(res.profile.mobiles.iter().any(|m| m.contains("1234-5678")));
+        assert!(res.profile.emails.iter().any(|e| e == "hong@veridex.co.kr"));
     }
 }

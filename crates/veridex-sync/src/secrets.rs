@@ -7,8 +7,8 @@ use std::path::Path;
 
 use keyring::Entry;
 
-use crate::assets::sha256_hex;
 use crate::error::{Result, SyncError};
+pub use crate::file_db::file_db_password_account;
 
 const SERVICE_NAME: &str = "VERIDEX";
 
@@ -53,19 +53,6 @@ pub fn delete_secret(account: &str) -> Result<()> {
 /// Returns true if a non-empty secret is currently saved.
 pub fn has_secret(account: &str) -> bool {
     load_secret(account).is_some()
-}
-
-/// Derives a stable, path-scoped OS keyring account key for a lightweight SQLite file DB password.
-pub fn file_db_password_account(path: &Path) -> String {
-    let normalized = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .to_string();
-    #[cfg(windows)]
-    let normalized = normalized.to_lowercase();
-    let digest = sha256_hex(normalized.as_bytes());
-    format!("sqlite_file_db_pw_{}", &digest[..16])
 }
 
 /// Securely stores the encryption password for a lightweight SQLite file DB in the OS credential vault.

@@ -5,7 +5,7 @@
 **VERIDEX**는 실물 명함 사진으로부터 **인적사항(텍스트)**, **인물 사진**, **회사 로고**, **바탕색 및 특수 무늬/배경 그래픽**을 함께 추출·보존하고, **구글 드라이브의 지정 폴더**를 통해 PC와 모바일 양쪽에서 열람·편집할 수 있는 Rust 기반 크로스플랫폼 명함관리 프로그램입니다.
 
 ## 주요 특징
-- **순수 Rust 네이티브 PC GUI (`eframe`/`egui`)**: 빠른 실행 속도, GPU 가속 그래픽 카드 렌더링, 오프라인 완벽 동작
+- **순수 Rust 네이티브 PC GUI (`eframe`/`egui`) & Android 앱 (`Kotlin + Jetpack Compose + Rust JNI`)**: 빠른 실행 속도, GPU 가속 그래픽 카드 렌더링, 오프라인 완벽 동작 (Galaxy S23 Ultra `arm64-v8a` 최적화)
 - **듀얼 모드 OCR 및 PDF/TIFF 스캔 지원**: 기본 온라인 AI(`Google Gemini Helium`) 우선 + 로컬 OCR(`Windows.Media.Ocr`) 자동 폴백, **`.pdf`(Windows.Data.Pdf)** 및 **`.tif`/`.tiff`(WIC)** 스캔 파일 네이티브 지원
 - **확장 명함 정보 수용**: 성명·한자 성명·학위/자격/면허·겸임 소속·휴대폰/유선/직통전화/팩스·우편번호·다중 주소·SNS/유튜브/QR·주요 업무/사업분야·주요 경력·인증/지정 마크·기관 슬로건·양면 외국어 프로필까지 구조화 관리
 - **시각적 원형 보존 & 대형 원본 열람**: 회사 로고 이미지와 텍스트 회사명 동시 출력, 배경 그래픽 반영, 등록·편집·일괄검수·상세보기 전역 대형 원본 이미지 및 `창에 맞춤`/`Ctrl+휠` 확대/회전 뷰어 제공
@@ -19,11 +19,15 @@
 ├── rust-toolchain.toml         # Rust 1.100.0 고정
 ├── scripts/
 │   ├── activate-rust-env.ps1   # 격리 Rust 가상환경 활성화
-│   └── cargo-env.ps1           # 비대화형 격리 Cargo 래퍼
+│   ├── cargo-env.ps1           # 비대화형 격리 Cargo 래퍼
+│   ├── setup-android-env.ps1   # 격리 Android SDK/NDK/Gradle 환경 구성
+│   └── build-android.ps1       # Android .so 크로스 컴파일 + 테스트·Lint·APK 빌드
+├── android/                    # Android 앱 (Kotlin + Jetpack Compose, Galaxy S23 Ultra 최적화)
 └── crates/
     ├── veridex-core/           # 도메인 모델, Schema v1, 색상·초성·병합 코어
-    ├── veridex-vision/         # 원근 보정, CIELAB 팔레트, 로고·사진·배경 추출, 듀얼 OCR
-    ├── veridex-sync/           # SQLite 캐시/FTS5, 에셋 저장소, Google Drive 동기화, 내보내기
+    ├── veridex-vision/         # 원근 보정, CIELAB 팔레트, 로고·사진 추출, 듀얼 OCR
+    ├── veridex-sync/           # SQLite 캐시/FTS5, 암호화 .vdxdb, Google Drive 동기화, 내보내기
+    ├── veridex-ffi/            # 모바일 공용 JSON 커맨드 엔진 & 패닉 안전 JNI 브리지
     └── veridex-pc/             # eframe/egui Windows 데스크톱 GUI
 ```
 
@@ -47,10 +51,17 @@
 ## 다운로드 및 배포 파일 (`releases/v1.2.7/`)
 - **설치 버전 (Setup)**: `releases/v1.2.7/VERIDEX-v1.2.7-windows-x64-setup.exe` — 순수 Rust 네이티브 GUI 설치 마법사(바로가기·시작 메뉴·제거기 `uninstall.exe` 포함)
 - **포터블 버전 (Portable)**: `releases/v1.2.7/VERIDEX-v1.2.7-windows-x64-portable.zip` — 무설치 USB/폴더 휴대 실행판(`portable.flag` 포함, 모든 데이터는 `.\data\`에 저장)
-- **무결성 체크섬**: `releases/v1.2.7/VERIDEX-v1.2.7-windows-x64-SHA256SUMS.txt`
+- **무결성 체크섬 (Windows)**: `releases/v1.2.7/VERIDEX-v1.2.7-windows-x64-SHA256SUMS.txt`
+- **안드로이드 앱 (Android `arm64-v8a`, Galaxy S23 Ultra 최적화)**: `releases/v1.2.7/VERIDEX-v1.2.7-android-arm64.apk` (`minSdk 29`, `targetSdk 35`)
+- **무결성 체크섬 (Android)**: `releases/v1.2.7/VERIDEX-v1.2.7-android-arm64-SHA256SUMS.txt`
 
 ## 릴리스 빌드 패키징
 ```powershell
+# Windows PC (setup.exe, portable.zip)
 .\scripts\build-release.ps1
+
+# Android APK (최초 1회 setup-android-env.ps1 실행 후)
+.\scripts\setup-android-env.ps1
+.\scripts\build-android.ps1
 ```
-실행 시 `dist/` 및 `releases/v1.2.7/`에 `setup.exe`, `portable.zip`, `SHA256SUMS.txt`가 자동 생성됩니다.
+실행 시 `releases/v1.2.7/`에 Windows 배포 파일(`setup.exe`, `portable.zip`, `SHA256SUMS.txt`) 및 서명된 Android APK(`VERIDEX-v1.2.7-android-arm64.apk`, `VERIDEX-v1.2.7-android-arm64-SHA256SUMS.txt`)가 자동 생성됩니다.
